@@ -19,7 +19,7 @@ final class FriendRepository
     public static function friendsOf(int $userId): array
     {
         $stmt = Db::pdo()->prepare(
-            'SELECT u.id, u.username, u.email, u.avatar, u.is_banned, f.created_at AS befriend_at
+            'SELECT u.id, u.userid, u.username, u.email, u.avatar, u.is_banned, f.created_at AS befriend_at
              FROM friendships f
              JOIN users u ON u.id = f.friend_id
              WHERE f.user_id = ?
@@ -58,7 +58,7 @@ final class FriendRepository
     public static function incomingRequests(int $userId): array
     {
         $stmt = Db::pdo()->prepare(
-            "SELECT r.id, r.from_user_id AS user_id, u.username, u.email, u.avatar, r.created_at
+            "SELECT r.id, r.from_user_id AS user_id, u.userid, u.username, u.email, u.avatar, r.created_at
              FROM friend_requests r
              JOIN users u ON u.id = r.from_user_id
              WHERE r.to_user_id = ? AND r.status = 'pending'
@@ -72,7 +72,7 @@ final class FriendRepository
     public static function outgoingRequests(int $userId): array
     {
         $stmt = Db::pdo()->prepare(
-            "SELECT r.id, r.to_user_id AS user_id, u.username, u.email, u.avatar, r.created_at
+            "SELECT r.id, r.to_user_id AS user_id, u.userid, u.username, u.email, u.avatar, r.created_at
              FROM friend_requests r
              JOIN users u ON u.id = r.to_user_id
              WHERE r.from_user_id = ? AND r.status = 'pending'
@@ -215,7 +215,7 @@ final class FriendRepository
     // ================= 用户搜索（邀请好友入口） =================
 
     /**
-     * 按用户名或邮箱搜索可邀请的用户（排除自己与封禁用户），
+     * 按用户ID/用户名/邮箱搜索可邀请的用户（排除自己与封禁用户），
      * 并标注与当前用户的关系：none / pending_out（我已发出）/ pending_in（对方邀请了我）/ friends。
      */
     public static function searchUsers(int $meId, string $q, int $limit = 20): array
@@ -224,13 +224,13 @@ final class FriendRepository
         $like = '%' . $q . '%';
 
         $stmt = Db::pdo()->prepare(
-            'SELECT id, username, email, avatar
+            'SELECT id, userid, username, email, avatar
              FROM users
-             WHERE id <> ? AND is_banned = 0 AND (username LIKE ? OR email LIKE ?)
+             WHERE id <> ? AND is_banned = 0 AND (userid LIKE ? OR username LIKE ? OR email LIKE ?)
              ORDER BY username ASC
              LIMIT ' . max(1, (int)$limit)
         );
-        $stmt->execute([$meId, $like, $like]);
+        $stmt->execute([$meId, $like, $like, $like]);
         $users = $stmt->fetchAll();
         if ($users === []) {
             return [];

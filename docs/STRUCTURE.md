@@ -11,7 +11,8 @@ php-chat/
 ├── config.php                 # 【安装后生成】数据库与应用配置
 ├── install.lock               # 【安装后生成】安装完成标志，存在即视为已安装
 ├── sql/
-│   └── schema.sql             # 建表 SQL（users / friend_requests / friendships / messages）
+│   ├── schema.sql             # 建表 SQL（users / friend_requests / friendships / messages）
+│   └── migrate-v1.1-userid.sql # v1.0 → v1.1 升级 SQL（userid 与 username 分离，手动导入用）
 ├── src/                       # 后端核心类（全部被 src/bootstrap.php 加载）
 │   ├── bootstrap.php          # 全局引导：环境设置 + 类加载（所有入口第一步 include）
 │   ├── Config.php             # 配置加载（点号取值，isInstalled() 检查 install.lock）
@@ -38,8 +39,8 @@ php-chat/
 │   ├── js/core.js             # 核心：接口地址集中定义 / 请求封装 / 主题 / 图标 / 工具
 │   ├── js/login.js            # 登录页逻辑
 │   ├── js/app.js              # 聊天页逻辑（PC + 移动端）
-│   ├── js/friends.js          # 好友页逻辑（新朋友 / 邀请）
-│   ├── js/admin.js            # 管理后台逻辑
+│   ├── js/friends.js          # 通讯录逻辑（新朋友独立页面 / 添加好友 / 我的好友）
+│   ├── js/admin.js            # 管理后台逻辑（创建 / 点击编辑 / 封禁 / 解封）
 │   ├── js/install.js          # 安装向导逻辑
 │   └── img/
 │       ├── avatar-default.svg # 统一默认头像（第一阶段所有用户共用）
@@ -49,7 +50,8 @@ php-chat/
 │   ├── STRUCTURE.md           # 本文件
 │   └── QUEUE-EXTENSION.md     # 消息队列扩展点说明
 ├── tools/
-│   └── smoke_test.py          # API 冒烟测试（44 项自检）
+│   ├── smoke_test.py          # API 冒烟测试（自检，全新环境运行）
+│   └── migrate_v1_1.php       # v1.0 → v1.1 自动迁移（幂等，CLI 执行）
 └── README.md
 ```
 
@@ -122,7 +124,7 @@ if (!in_array($page, ['login', 'app', 'friends', 'admin', 'mypage'], true)) {
 
 | 表 | 说明 |
 | --- | --- |
-| users | 字段与需求一致：id、username（唯一）、email（唯一）、password_hash、role(admin/user)、is_banned(0/1)、avatar（预留，空串=默认头像）、created_at |
+| users | id（内部自增主键）、userid（用户ID=登录名，唯一不可重复）、username（展示名，可重复）、email（唯一）、password_hash、role(admin/user)、is_banned(0/1)、avatar（预留，空串=默认头像）、created_at |
 | friend_requests | id、from_user_id、to_user_id、status(pending/accepted/rejected)、created_at、updated_at；(from,to) 唯一 —— 同方向仅一条记录，被拒绝后重新邀请复用该行 |
 | friendships | user_id、friend_id、created_at；双向两行方案（A-B 好友存 (A,B) 与 (B,A)），"我的好友"单条件可查，唯一键防重 |
 | messages | 自增 id（增量拉取游标）、sender_id、receiver_id、content、is_read（已读预留）、status（MQ 投递状态预留）、client_msg_id（幂等键预留）、created_at DATETIME(3) |

@@ -32,6 +32,7 @@ const API_ROUTES = {
   messagesRead:  'messages/read',
   // 管理后台
   adminUsers:  'admin/users',
+  adminUser:   (id) => `admin/users/${id}`,   // PUT：编辑用户（登录ID/展示名/邮箱/密码/角色）
   adminStats:  'admin/stats',
   adminBan:    (id) => `admin/users/${id}/ban`,
   adminUnban:  (id) => `admin/users/${id}/unban`,

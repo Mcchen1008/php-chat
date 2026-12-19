@@ -6,7 +6,7 @@
  *   1. 欢迎/环境检查（PHP 版本、PDO MySQL 扩展、目录可写）
  *   2. 配置数据库（主机/端口/库名/用户名/密码，测试连接成功才能继续，可自动建库）
  *   3. 自动建表（users / friend_requests / friendships / messages）+ 写入 config.php
- *   4. 设置管理员（用户名/邮箱/密码）
+ *   4. 设置管理员（用户ID/用户名/邮箱/密码）
  *   5. 完成 → 生成 install.lock；此后再次访问本页只显示“已安装”
  *
  * 会话：步骤状态保存在 $_SESSION['install']（数据库凭据仅在安装期间使用，完成后销毁）。
@@ -221,18 +221,20 @@ if ($action !== '') {
                 if (empty($_SESSION['install']['migrate_done'])) {
                     throw AppException::validation('请先完成建表步骤');
                 }
-                $username = Validator::username($in, 'username', '管理员用户名');
+                $userid   = Validator::userid($in, 'userid', '管理员用户ID');
+                $username = Validator::username($in, 'username', '用户名');
                 $email    = Validator::email($in);
                 $password = Validator::password($in);
 
-                if (UserRepository::usernameExists($username)) {
-                    throw AppException::conflict('用户名已存在');
+                if (UserRepository::useridExists($userid)) {
+                    throw AppException::conflict('用户ID已存在（登录ID不可重复）');
                 }
                 if (UserRepository::emailExists($email)) {
                     throw AppException::conflict('邮箱已被使用');
                 }
 
                 $user = UserRepository::create(
+                    $userid,
                     $username,
                     $email,
                     password_hash($password, PASSWORD_DEFAULT),   // 只存哈希，永不存明文

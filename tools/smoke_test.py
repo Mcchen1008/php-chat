@@ -3,7 +3,8 @@
 """
 IM Chat API 冒烟测试（自检工具）。
 
-覆盖：安装向导四步接口 → 登录/会话 → 管理员（创建/封禁/解封）→
+覆盖：安装向导四步接口 → 登录/会话 → 管理员（创建/编辑/封禁/解封）→
+     userid/username 分离（登录ID唯一、展示名可重复）→
      好友（搜索/邀请/接受/拒绝/重复请求）→ 单聊（发送/拉取/增量/已读/非好友拦截/封禁拦截）
      → 安全项（未登录 401、SQL 注入拦截）。
 
@@ -27,9 +28,9 @@ DB = {
     'host': '127.0.0.1', 'port': 3306, 'database': 'phpchat',
     'username': 'phpchat', 'password': 'Phpchat#2026', 'create_db': True,
 }
-ADMIN = {'username': 'admin', 'email': 'admin@imchat.local', 'password': 'admin123'}
-ALICE = {'username': 'alice', 'email': 'alice@imchat.local', 'password': 'alice123'}
-BOB = {'username': 'bob', 'email': 'bob@imchat.local', 'password': 'bob123456'}
+ADMIN = {'userid': 'admin', 'username': '管理员', 'email': 'admin@imchat.local', 'password': 'admin123'}
+ALICE = {'userid': 'alice', 'username': '爱丽丝', 'email': 'alice@imchat.local', 'password': 'alice123'}
+BOB = {'userid': 'bob', 'username': '小鲍', 'email': 'bob@imchat.local', 'password': 'bob123456'}
 
 PASS, FAIL = 0, 0
 
@@ -132,49 +133,69 @@ def main():
     expect('未登录访问 me 应 401/40100', lambda: c_anon.api('auth/me'),
            want_status=401, want_code=40100)
     expect('错误密码登录应 401/40110',
-           lambda: c_admin.api('auth/login', 'POST', {'login': ADMIN['username'], 'password': 'wrong'}),
+           lambda: c_admin.api('auth/login', 'POST', {'login': ADMIN['userid'], 'password': 'wrong'}),
            want_status=401, want_code=40110)
     expect("SQL 注入登录应被拦截（401 而非 200）",
            lambda: c_anon.api('auth/login', 'POST', {"login": "' OR '1'='1", 'password': 'x'}),
            want_status=401, want_code=40110)
-    body = c_admin.login(ADMIN['username'], ADMIN['password'])
-    out(body.get('code') == 0 and body['data']['user']['role'] == 'admin', '管理员登录',
+    body = c_admin.login(ADMIN['userid'], ADMIN['password'])
+    out(body.get('code') == 0 and body['data']['user']['role'] == 'admin', '管理员登录（userid）',
         body.get('message', ''))
     body = c_admin.api('auth/me')
-    admin_id = body['data']['user']['id']
-    out(body.get('code') == 0, 'auth/me 获取当前用户', f'uid={admin_id}')
+    admin_id = body['data']['user']['id'] if body.get('code') == 0 else 0
+    out(body.get('code') == 0 and body['data']['user']['userid'] == 'admin',
+        'auth/me 获取当前用户（返回 userid）', f'uid={admin_id}')
 
-    # ---------- 3. 管理员：创建用户 ----------
+    # ---------- 3. 管理员：创建用户（userid 唯一 / username 可重复） ----------
     body = c_admin.api('admin/users', 'POST', ALICE)
     alice_id = body['data']['user']['id'] if body.get('code') == 0 else None
-    out(body.get('code') == 0, '管理员创建用户 alice', body.get('message', ''))
+    out(body.get('code') == 0 and body['data']['user']['userid'] == 'alice', '管理员创建用户 alice（登录ID+展示名）', body.get('message', ''))
     body = c_admin.api('admin/users', 'POST', BOB)
     bob_id = body['data']['user']['id'] if body.get('code') == 0 else None
     out(body.get('code') == 0, '管理员创建用户 bob', body.get('message', ''))
-    expect('重复用户名应 409', lambda: c_admin.api('admin/users', 'POST', ALICE),
+    expect('重复用户ID（登录ID）应 409',
+           lambda: c_admin.api('admin/users', 'POST', {**ALICE, 'userid': 'bob', 'email': 'dup@imchat.local'}),
            want_status=409, want_code=40900)
-    expect('普通用户无管理员权限应 403（先登录 alice）',
-           lambda: c_alice.login(ALICE['username'], ALICE['password']),
+    expect('重复邮箱应 409',
+           lambda: c_admin.api('admin/users', 'POST', {**ALICE, 'userid': 'alice_dup'}),
+           want_status=409, want_code=40900)
+    body = c_admin.api('admin/users', 'POST', {**ALICE, 'userid': 'alice2', 'email': 'alice2@imchat.local'})
+    out(body.get('code') == 0, '重复展示名（username）允许创建（用户名可重复）', body.get('message', ''))
+    expect('非法用户ID格式应 400（含中文）',
+           lambda: c_admin.api('admin/users', 'POST', {**ALICE, 'userid': 'bad id!', 'email': 'bad@imchat.local'}),
+           want_status=400, want_code=40010)
+    expect('alice 登录（userid）',
+           lambda: c_alice.login(ALICE['userid'], ALICE['password']),
            want_status=200)
+    expect('alice 邮箱登录也应成功',
+           lambda: c_alice.api('auth/login', 'POST', {'login': ALICE['email'], 'password': ALICE['password']}),
+           want_status=200)
+    expect('展示名（username）不参与登录应 401',
+           lambda: c_alice.api('auth/login', 'POST', {'login': ALICE['username'], 'password': ALICE['password']}),
+           want_status=401, want_code=40110)
     expect('alice 访问 admin 接口应 403/40300',
            lambda: c_alice.api('admin/users'),
            want_status=403, want_code=40300)
     body = c_admin.api('admin/stats')
-    out(body.get('code') == 0 and body['data']['stats']['total'] == 3, '管理员统计',
+    out(body.get('code') == 0 and body['data']['stats']['total'] == 4, '管理员统计（admin/alice/bob/alice2）',
         str(body.get('data', {}).get('stats')))
 
     # ---------- 4. 好友系统 ----------
     body = c_alice.api('users/search', query={'q': 'bob'})
     rows = body['data']['list'] if body.get('code') == 0 else []
-    out(body.get('code') == 0 and len(rows) == 1 and rows[0]['relation'] == 'none',
-        'alice 搜索用户 bob', str(rows)[:60])
+    out(body.get('code') == 0 and len(rows) == 1 and rows[0]['relation'] == 'none' and rows[0]['userid'] == 'bob',
+        'alice 搜索用户 bob（按登录ID）', str(rows)[:60])
+    body = c_alice.api('users/search', query={'q': '小鲍'})
+    rows = body['data']['list'] if body.get('code') == 0 else []
+    out(body.get('code') == 0 and any(r['userid'] == 'bob' for r in rows),
+        'alice 按展示名也能搜到 bob', str(rows)[:60])
     body = c_alice.api('friends/requests', 'POST', {'user_id': bob_id})
     req_id = body['data']['request_id'] if body.get('code') == 0 else None
     out(body.get('code') == 0 and body['data']['status'] == 'pending', 'alice → bob 发送好友邀请',
         body.get('message', ''))
     expect('重复发送邀请应 409/40920', lambda: c_alice.api('friends/requests', 'POST', {'user_id': bob_id}),
            want_status=409, want_code=40920)
-    body = c_bob.login(BOB['username'], BOB['password'])
+    body = c_bob.login(BOB['userid'], BOB['password'])
     out(body.get('code') == 0, 'bob 登录', '')
     body = c_bob.api('friends/requests/incoming')
     incoming = body['data']['list'] if body.get('code') == 0 else []
@@ -230,20 +251,54 @@ def main():
         body.get('message', ''))
     expect('封禁用户的存量会话立即失效（me 403/40310）', lambda: c_bob.api('auth/me'),
            want_status=403, want_code=40310)
-    expect('封禁用户不能重新登录', lambda: c_bob.login(BOB['username'], BOB['password']),
+    expect('封禁用户不能重新登录', lambda: c_bob.login(BOB['userid'], BOB['password']),
            want_status=403, want_code=40310)
     expect('给封禁用户发消息应 403/40320',
            lambda: c_alice.api('messages', 'POST', {'peer_id': bob_id, 'content': 'x'}),
            want_status=403, want_code=40320)
     body = c_admin.api(f'admin/users/{bob_id}/unban', 'POST')
     out(body.get('code') == 0, '管理员解封 bob', body.get('message', ''))
-    body = c_bob.login(BOB['username'], BOB['password'])
+    body = c_bob.login(BOB['userid'], BOB['password'])
     out(body.get('code') == 0, '解封后可重新登录', '')
     expect('不能封禁自己', lambda: c_admin.api(f'admin/users/{admin_id}/ban', 'POST'),
            want_status=400, want_code=40010)
     body = c_bob.api('auth/logout', 'POST')
     out(body.get('code') == 0, '退出登录', '')
     expect('退出后访问应 401', lambda: c_bob.api('auth/me'), want_status=401, want_code=40100)
+
+    # ---------- 7. 编辑用户（点击用户修改：PUT admin/users/{id}） ----------
+    expect('编辑用户改登录ID/展示名/重置密码应 200',
+           lambda: c_admin.api(f'admin/users/{bob_id}', 'PUT',
+                               {'userid': 'bobby', 'username': '鲍勃老师', 'password': 'newpass66'}),
+           want_status=200)
+    expect('旧密码登录应 401（密码已重置）',
+           lambda: c_bob.api('auth/login', 'POST', {'login': 'bobby', 'password': BOB['password']}),
+           want_status=401, want_code=40110)
+    expect('新登录ID + 新密码登录应 200',
+           lambda: c_bob.api('auth/login', 'POST', {'login': 'bobby', 'password': 'newpass66'}),
+           want_status=200)
+    expect('改登录ID为已存在的 admin 应 409',
+           lambda: c_admin.api(f'admin/users/{bob_id}', 'PUT', {'userid': 'admin'}),
+           want_status=409, want_code=40900)
+    expect('改展示名为重复的“爱丽丝”应允许（username 可重复）',
+           lambda: c_admin.api(f'admin/users/{bob_id}', 'PUT', {'username': '爱丽丝'}),
+           want_status=200)
+    expect('不能修改自己的角色应 400（防止唯一管理员自锁）',
+           lambda: c_admin.api(f'admin/users/{admin_id}', 'PUT', {'role': 'user'}),
+           want_status=400, want_code=40010)
+    expect('提升 bob 为管理员应 200（编辑角色）',
+           lambda: c_admin.api(f'admin/users/{bob_id}', 'PUT', {'role': 'admin'}),
+           want_status=200)
+    expect('两名管理员时把 bob 降回普通用户应 200',
+           lambda: c_admin.api(f'admin/users/{bob_id}', 'PUT', {'role': 'user'}),
+           want_status=200)
+    expect('空编辑体应 400',
+           lambda: c_admin.api(f'admin/users/{bob_id}', 'PUT', {}),
+           want_status=400, want_code=40010)
+    body = c_admin.api('admin/users', query={'q': 'bobby'})
+    rows = body['data']['list'] if body.get('code') == 0 else []
+    out(len(rows) == 1 and rows[0]['username'] == '爱丽丝' and rows[0]['userid'] == 'bobby',
+        '编辑后按新登录ID可搜到且字段正确', str(rows)[:80])
 
     # ---------- 汇总 ----------
     print(f'\n==== 结果：{PASS} 通过 / {FAIL} 失败 ====')

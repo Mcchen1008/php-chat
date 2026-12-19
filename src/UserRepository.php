@@ -3,51 +3,63 @@ declare(strict_types=1);
 
 /**
  * 用户表（users）数据访问。全部使用 PDO 预处理语句。
+ *
+ * v1.1 字段约定：
+ *   userid   = 用户ID（登录名，全局唯一不可重复，登录凭据之一）
+ *   username = 用户名（公开展示名，可重复）
+ *   id       = 内部自增主键（消息/好友外键引用）
  */
 final class UserRepository
 {
+    /** SELECT 公共字段 */
+    private const FIELDS =
+        'id, userid, username, email, password_hash, role, is_banned, avatar, created_at';
+
     public static function findById(int $id): ?array
     {
         $stmt = Db::pdo()->prepare(
-            'SELECT id, username, email, password_hash, role, is_banned, avatar, created_at
-             FROM users WHERE id = ? LIMIT 1'
+            'SELECT ' . self::FIELDS . ' FROM users WHERE id = ? LIMIT 1'
         );
         $stmt->execute([$id]);
         return $stmt->fetch() ?: null;
     }
 
-    /** 登录查找：用户名或邮箱任一匹配 */
+    /** 登录查找：用户ID（userid）或邮箱任一匹配（userid 唯一键为 ci 排序规则，大小写不敏感） */
     public static function findByLogin(string $login): ?array
     {
         $stmt = Db::pdo()->prepare(
-            'SELECT id, username, email, password_hash, role, is_banned, avatar, created_at
-             FROM users WHERE username = ? OR email = ? LIMIT 1'
+            'SELECT ' . self::FIELDS . ' FROM users WHERE userid = ? OR email = ? LIMIT 1'
         );
         $stmt->execute([$login, $login]);
         return $stmt->fetch() ?: null;
     }
 
-    public static function usernameExists(string $username): bool
+    /** 用户ID（登录名）是否已存在；excludeId 用于编辑时排除自身 */
+    public static function useridExists(string $userid, int $excludeId = 0): bool
     {
-        $stmt = Db::pdo()->prepare('SELECT 1 FROM users WHERE username = ? LIMIT 1');
-        $stmt->execute([$username]);
+        $stmt = Db::pdo()->prepare(
+            'SELECT 1 FROM users WHERE userid = ? AND id <> ? LIMIT 1'
+        );
+        $stmt->execute([$userid, $excludeId]);
         return (bool)$stmt->fetch();
     }
 
-    public static function emailExists(string $email): bool
+    public static function emailExists(string $email, int $excludeId = 0): bool
     {
-        $stmt = Db::pdo()->prepare('SELECT 1 FROM users WHERE email = ? LIMIT 1');
-        $stmt->execute([$email]);
+        $stmt = Db::pdo()->prepare(
+            'SELECT 1 FROM users WHERE email = ? AND id <> ? LIMIT 1'
+        );
+        $stmt->execute([$email, $excludeId]);
         return (bool)$stmt->fetch();
     }
 
     /** 创建用户（密码需先 password_hash） */
-    public static function create(string $username, string $email, string $passwordHash, string $role = 'user'): array
+    public static function create(string $userid, string $username, string $email, string $passwordHash, string $role = 'user'): array
     {
         $stmt = Db::pdo()->prepare(
-            'INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)'
+            'INSERT INTO users (userid, username, email, password_hash, role) VALUES (?, ?, ?, ?, ?)'
         );
-        $stmt->execute([$username, $email, $passwordHash, $role]);
+        $stmt->execute([$userid, $username, $email, $passwordHash, $role]);
         $u = self::findById((int)Db::pdo()->lastInsertId());
         if ($u === null) {
             throw AppException::server('用户创建失败');
@@ -55,16 +67,47 @@ final class UserRepository
         return $u;
     }
 
-    /** 用户列表（管理员用），支持用户名/邮箱关键字搜索 */
+    /**
+     * 编辑用户（管理员后台）：按传入字段局部更新，未传的字段不动。
+     * $fields 允许的键：userid / username / email / password_hash / role。
+     * 唯一性校验（userid/email）由调用方完成，这里只负责落库。
+     */
+    public static function update(int $id, array $fields): array
+    {
+        $allowed = ['userid', 'username', 'email', 'password_hash', 'role'];
+        $sets = [];
+        $params = [];
+        foreach ($allowed as $col) {
+            if (!array_key_exists($col, $fields)) {
+                continue;
+            }
+            $sets[] = "{$col} = ?";
+            $params[] = $fields[$col];
+        }
+        if ($sets === []) {
+            throw AppException::validation('没有需要修改的字段');
+        }
+        $params[] = $id;
+        $stmt = Db::pdo()->prepare('UPDATE users SET ' . implode(', ', $sets) . ' WHERE id = ?');
+        $stmt->execute($params);
+
+        $u = self::findById($id);
+        if ($u === null) {
+            throw AppException::userNotFound();
+        }
+        return $u;
+    }
+
+    /** 用户列表（管理员用），支持用户ID/用户名/邮箱关键字搜索 */
     public static function listUsers(string $q = '', int $limit = 200): array
     {
-        $sql = 'SELECT id, username, email, role, is_banned, avatar, created_at FROM users';
+        $sql = 'SELECT id, userid, username, email, role, is_banned, avatar, created_at FROM users';
         $params = [];
         if ($q !== '') {
             $q = str_replace(['%', '_'], '', $q);   // 去掉 LIKE 通配符，避免误匹配
-            $sql .= ' WHERE username LIKE ? OR email LIKE ?';
+            $sql .= ' WHERE userid LIKE ? OR username LIKE ? OR email LIKE ?';
             $like = '%' . $q . '%';
-            $params = [$like, $like];
+            $params = [$like, $like, $like];
         }
         // LIMIT 由 (int) 强转后拼接，仅可能是整数，无注入风险
         $sql .= ' ORDER BY id DESC LIMIT ' . max(1, (int)$limit);
@@ -87,6 +130,14 @@ final class UserRepository
         return array_map('intval', $row);
     }
 
+    /** 管理员数量（编辑用户降级时，防止把最后一个管理员降级导致后台锁死） */
+    public static function adminCount(): int
+    {
+        return (int)Db::pdo()
+            ->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+            ->fetchColumn();
+    }
+
     public static function setBanned(int $id, int $flag): array
     {
         $stmt = Db::pdo()->prepare('UPDATE users SET is_banned = ? WHERE id = ?');
@@ -103,7 +154,8 @@ final class UserRepository
     {
         return [
             'id'         => (int)$u['id'],
-            'username'   => $u['username'],
+            'userid'     => $u['userid'],      // 登录ID（唯一）
+            'username'   => $u['username'],    // 展示名（可重复）
             'email'      => $u['email'],
             'role'       => $u['role'],
             'is_banned'  => (int)$u['is_banned'],

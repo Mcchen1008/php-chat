@@ -26,7 +26,17 @@ final class Validator
         return $v;
     }
 
-    /** 用户名：2-32 位，中文/字母/数字/下划线 */
+    /** 用户ID（登录名）：3-32 位，仅字母/数字/下划线，首字符为字母或数字，全局唯一 */
+    public static function userid(array $in, string $key = 'userid', string $label = '用户ID'): string
+    {
+        $v = self::str($in, $key, 3, 32, $label);
+        if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_]*$/', $v)) {
+            throw AppException::validation('用户ID仅支持字母、数字和下划线，且以字母或数字开头');
+        }
+        return $v;
+    }
+
+    /** 用户名（公开展示名）：2-32 位，中文/字母/数字/下划线，可重复 */
     public static function username(array $in, string $key = 'username', string $label = '用户名'): string
     {
         $v = self::str($in, $key, 2, 32, $label);

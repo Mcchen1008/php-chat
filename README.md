@@ -6,11 +6,11 @@
 
 | 模块 | 说明 |
 | --- | --- |
-| 安装向导 | 访问 `install.php` 分步安装：欢迎/环境检查 → 数据库配置（测试连接成功才能继续，可自动建库）→ 自动建表 + 写入 `config.php` → 创建管理员 → 生成 `install.lock`；再次访问提示“已安装” |
-| 用户系统 | 登录支持用户名或邮箱任一匹配；`password_hash` / `password_verify` 存储校验；第一阶段不开放注册，普通用户由管理员创建；封禁用户不能登录/发言/加好友/发邀请（接口层实时校验 `is_banned`）；头像统一默认头像（字段已预留） |
-| 好友系统 | 「新朋友」接受或拒绝别人发来的邀请；「邀请好友」按用户名或邮箱搜索并发送邀请；反向邀请自动互认；被拒绝后可重新邀请 |
+| 安装向导 | 访问 `install.php` 分步安装：欢迎/环境检查 → 数据库配置（测试连接成功才能继续，可自动建库）→ 自动建表 + 写入 `config.php` → 创建管理员（登录ID/展示名/邮箱/密码）→ 生成 `install.lock`；再次访问提示“已安装” |
+| 用户系统 | 用户ID（userid，登录名，唯一不可重复）与用户名（username，公开展示名，可重复）分离；登录支持 userid 或邮箱任一匹配；`password_hash` / `password_verify` 存储校验；第一阶段不开放注册，普通用户由管理员创建；封禁用户不能登录/发言/加好友/发邀请（接口层实时校验 `is_banned`）；头像统一默认头像（字段已预留） |
+| 好友系统 | 「新朋友」独立页面：上半部分处理收到的邀请（接受/拒绝），下半部分查看我发出的邀请；「添加好友」独立页面：按用户ID/用户名/邮箱搜索并发送邀请；反向邀请自动互认；被拒绝后可重新邀请 |
 | 单聊 | 仅好友之间可互发消息（接口强校验）；第一阶段手动刷新（刷新按钮按 `after_id` 增量拉取）；发送后立即追加渲染；按消息 id 去重 |
-| 管理后台 | 仅 `role=admin` 可访问：创建用户（用户名/邮箱/初始密码/角色）、封禁、解封、用户列表与统计 |
+| 管理后台 | 仅 `role=admin` 可访问：创建用户（登录ID/展示名/邮箱/初始密码/角色）、点击用户行编辑资料（改登录ID/展示名/邮箱、重置密码、调整角色）、封禁、解封、用户列表与统计 |
 | 主题 | Material You：大圆角、柔和阴影、CSS 变量（主色/表面色/容器色）；明暗主题切换 + 5 种主题色，全部页面统一视觉语言 |
 
 ## 环境要求
@@ -32,6 +32,8 @@ http://127.0.0.1:8080/install.php
 安装完成后访问 `http://127.0.0.1:8080/` 进入登录页，用安装时创建的管理员账号登录。
 
 > 手动安装（跳过向导）：复制 `config.example.php` 为 `config.php` 并填写数据库信息，导入 `sql/schema.sql`，手工创建 `install.lock` 文件即可。
+>
+> v1.0 升级：运行 `php tools/migrate_v1_1.php`（幂等），自动完成 userid/username 分离迁移。
 
 ## 文档
 
@@ -41,7 +43,9 @@ http://127.0.0.1:8080/install.php
 | [docs/STRUCTURE.md](docs/STRUCTURE.md) | 文件结构说明、页面路由、如何嵌入 index.php |
 | [docs/QUEUE-EXTENSION.md](docs/QUEUE-EXTENSION.md) | 后续接入消息队列 / 实时推送的扩展点说明与接入步骤 |
 | [sql/schema.sql](sql/schema.sql) | 建表 SQL（含注释：索引设计、扩展点字段说明） |
-| [tools/smoke_test.py](tools/smoke_test.py) | API 冒烟测试（44 项自检，全新环境运行） |
+| [sql/migrate-v1.1-userid.sql](sql/migrate-v1.1-userid.sql) | v1.0 → v1.1 升级 SQL（userid 与 username 分离） |
+| [tools/smoke_test.py](tools/smoke_test.py) | API 冒烟测试（自检，全新环境运行） |
+| [tools/migrate_v1_1.php](tools/migrate_v1_1.php) | v1.0 → v1.1 自动迁移（幂等，CLI 执行） |
 
 ## 页面路由
 

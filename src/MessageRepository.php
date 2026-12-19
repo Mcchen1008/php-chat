@@ -13,9 +13,9 @@ declare(strict_types=1);
  */
 final class MessageRepository
 {
-    /** 消息公共字段（JOIN 发送者用户名，气泡展示用） */
+    /** 消息公共字段（JOIN 发送者登录ID与展示名，气泡展示用） */
     private const FIELDS =
-        'm.id, m.sender_id, m.receiver_id, m.content, m.is_read, m.status, m.client_msg_id, m.created_at, u.username AS sender_name';
+        'm.id, m.sender_id, m.receiver_id, m.content, m.is_read, m.status, m.client_msg_id, m.created_at, u.userid AS sender_userid, u.username AS sender_name';
 
     /**
      * 写入消息（返回完整消息行）。
@@ -103,7 +103,7 @@ final class MessageRepository
     public static function conversations(int $meId): array
     {
         $stmt = Db::pdo()->prepare(
-            'SELECT u.id, u.username, u.avatar,
+            'SELECT u.id, u.userid, u.username, u.avatar,
                 (SELECT m.content FROM messages m
                   WHERE (m.sender_id = u.id AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = u.id)
                   ORDER BY m.id DESC LIMIT 1) AS last_content,

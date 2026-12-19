@@ -194,7 +194,7 @@
         </div>
         <div class="info">
           <div class="row">
-            <span class="name">${esc(c.username)}</span>
+            <span class="name" title="@${esc(c.userid)}">${esc(c.username)}</span>
             <span class="time">${fmtTime(c.last_time)}</span>
           </div>
           <div class="msg">${c.last_content ? esc(c.last_content) : '开始聊天吧'}</div>
@@ -326,7 +326,7 @@
           <img src="${esc(avatarUrl(state.me))}" alt="">
           <div class="info">
             <div class="name">${esc(state.me.username)}</div>
-            <div class="sub">用户ID：${state.me.id}</div>
+            <div class="sub">登录ID @${esc(state.me.userid)} · 编号 #${state.me.id}</div>
           </div>
           <span class="chip user" title="第一阶段统一使用默认头像，头像系统预留">默认头像</span>
         </div>
@@ -524,7 +524,7 @@
                   </div>
                   <div class="info">
                     <div class="row">
-                      <span class="name">${esc(c.username)}</span>
+                      <span class="name" title="@${esc(c.userid)}">${esc(c.username)}</span>
                       <span class="time">${fmtTime(c.last_time)}</span>
                     </div>
                     <div class="msg">${c.last_content ? esc(c.last_content) : '开始聊天吧'}</div>
@@ -543,7 +543,7 @@
               <img class="avatar" src="${esc(avatarUrl(state.me))}" alt="me">
               <div class="info">
                 <div class="name">${esc(state.me.username)}</div>
-                <div class="id">用户ID：${state.me.id} · ${state.me.role === 'admin' ? '管理员' : '普通用户'}</div>
+                <div class="id">@${esc(state.me.userid)} · #${state.me.id} · ${state.me.role === 'admin' ? '管理员' : '普通用户'}</div>
               </div>
               <span class="trailing">${icon('chevron')}</span>
             </div>

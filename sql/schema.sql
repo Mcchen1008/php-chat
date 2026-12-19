@@ -5,9 +5,13 @@
 -- =============================================================
 
 -- 用户表
+-- v1.1 起「登录ID」与「展示名」分离：
+--   userid   = 用户ID（登录名，全局唯一不可重复，登录凭据之一）
+--   username = 用户名（公开展示名，可重复，聊天与列表中展示）
 CREATE TABLE IF NOT EXISTS users (
-  id            INT UNSIGNED     NOT NULL AUTO_INCREMENT COMMENT '用户ID（自增，可作为拉取游标）',
-  username      VARCHAR(50)      NOT NULL COMMENT '用户名（登录凭据之一，唯一）',
+  id            INT UNSIGNED     NOT NULL AUTO_INCREMENT COMMENT '内部主键（自增，消息/好友外键引用，可作为拉取游标）',
+  userid        VARCHAR(32)      NOT NULL COMMENT '用户ID（登录名，唯一不可重复，仅字母/数字/下划线）',
+  username      VARCHAR(50)      NOT NULL COMMENT '用户名（公开展示名，可重复）',
   email         VARCHAR(120)     NOT NULL COMMENT '邮箱（登录凭据之一，唯一）',
   password_hash VARCHAR(255)     NOT NULL COMMENT '密码哈希（password_hash 生成，password_verify 校验）',
   role          ENUM('admin','user') NOT NULL DEFAULT 'user' COMMENT '角色：admin 管理员 / user 普通用户',
@@ -15,8 +19,9 @@ CREATE TABLE IF NOT EXISTS users (
   avatar        VARCHAR(255)     NOT NULL DEFAULT '' COMMENT '头像URL（第一阶段预留，空串表示统一默认头像）',
   created_at    DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '注册时间',
   PRIMARY KEY (id),
-  UNIQUE KEY uk_users_username (username),
-  UNIQUE KEY uk_users_email (email)
+  UNIQUE KEY uk_users_userid (userid),
+  UNIQUE KEY uk_users_email (email),
+  KEY idx_users_username (username)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
 
 -- 好友请求表

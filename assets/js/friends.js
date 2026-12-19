@@ -1,9 +1,12 @@
 /* ============================================================
  * IM Chat · 通讯录（好友系统）
- * 两个入口：
- *   1. 新朋友 —— 查看别人发给我的好友邀请，可接受或拒绝
- *   2. 邀请好友 —— 按用户名或邮箱搜索用户，发送好友邀请
- * 成为好友后点击好友项进入单聊（index.php?chat={id}）
+ *
+ * 左栏三个入口（PC）：
+ *   1. 新朋友  —— 独立页面：上半部分展示「收到的邀请」（接受/拒绝），
+ *                下半部分展示「我发出的邀请」（等待对方处理）
+ *   2. 添加好友 —— 独立页面：搜索框（按用户ID/用户名/邮箱）+ 搜索结果发邀请
+ *   3. 我的好友 —— 点击好友进入单聊（index.php?chat={id}）
+ * 移动端：通讯录主页为入口列表，点入口进入对应子页（带返回按钮）。
  * ============================================================ */
 (function () {
   const boot = window.__BOOT__ || { page: 'friends', site: 'IM Chat' };
@@ -11,9 +14,12 @@
   const state = {
     isMobile: window.innerWidth < 768,
     me: null,
-    incoming: [],     // 别人发给我的待处理邀请
+    view: 'new',      // PC 右栏页面：new 新朋友 | add 添加好友
+    mobileView: 'main',  // 移动端：main 通讯录主页 | new 新朋友 | add 添加好友
+    incoming: [],     // 收到的待处理邀请
+    outgoing: [],     // 我发出的待处理邀请
     friends: [],      // 我的好友
-    q: '',            // 邀请搜索关键字
+    q: '',            // 添加好友搜索关键字
     results: null,    // 搜索结果（null = 未搜索）
     searching: false,
   };
@@ -23,11 +29,13 @@
 
   async function loadAll() {
     try {
-      const [incoming, friends] = await Promise.all([
+      const [incoming, outgoing, friends] = await Promise.all([
         api(R.friendIncoming),
+        api(R.friendOutgoing),
         api(R.friends),
       ]);
       state.incoming = incoming.list || [];
+      state.outgoing = outgoing.list || [];
       state.friends = friends.list || [];
     } catch (e) {
       if (e.status === 401 || e.status === 403) return redirectToLogin(e.code === 40310);
@@ -45,12 +53,12 @@
     }
   }
 
-  /** 搜索用户（用户名或邮箱，后端已标注关系状态） */
+  /** 搜索用户（用户ID/用户名/邮箱，后端已标注关系状态） */
   async function searchUsers() {
     const q = state.q.trim();
-    if (!q) { state.results = null; renderLists(); return; }
+    if (!q) { state.results = null; renderResultArea(); return; }
     state.searching = true;
-    renderLists();
+    renderResultArea();
     try {
       const data = await api(R.userSearch, { query: { q } });
       state.results = data.list || [];
@@ -59,7 +67,7 @@
       state.results = [];
     } finally {
       state.searching = false;
-      renderLists();
+      renderResultArea();
     }
   }
 
@@ -69,7 +77,7 @@
       await api(R.friendAccept(requestId), { method: 'POST' });
       toast('已添加好友', 'success');
       await loadAll();
-      renderLists();
+      render();
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -81,7 +89,7 @@
       await api(R.friendReject(requestId), { method: 'POST' });
       toast('已拒绝好友请求', 'success');
       await loadAll();
-      renderLists();
+      render();
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -94,6 +102,7 @@
       // status=accepted 表示对方已先邀请过我，自动互认
       toast(data.status === 'accepted' ? '对方已邀请过你，已自动成为好友' : '好友邀请已发送', 'success');
       await loadAll();
+      render();                  // 邀请成功后同步刷新「新朋友」页的我发出的邀请
       if (state.results) await searchUsers();   // 刷新搜索结果里的状态标签
     } catch (e) {
       toast(e.message, 'error');
@@ -119,31 +128,47 @@
     return `<button class="${cls} tonal" data-action="invite" data-id="${u.id}">${icon('person_add', 16)} 邀请</button>`;
   }
 
+  /** 搜索结果项：展示名 + @登录ID · 邮箱 */
   function searchResultItem(u) {
     return `
       <div class="list-item" style="cursor:default;">
         <div class="avatar"><img src="${esc(avatarUrl(u))}" alt="${esc(u.username)}"></div>
         <div class="info">
           <div class="row"><span class="name">${esc(u.username)}</span></div>
-          <div class="msg">${esc(u.email)}</div>
+          <div class="msg" title="${esc(u.email)}">@${esc(u.userid)} · ${esc(u.email)}</div>
         </div>
         <div class="item-actions">${userActionBtn(u)}</div>
       </div>
     `;
   }
 
+  /** 收到的邀请项（新朋友页上半部分） */
   function incomingItem(r) {
     return `
       <div class="list-item" style="cursor:default;">
         <div class="avatar"><img src="${esc(avatarUrl(r))}" alt="${esc(r.username)}"></div>
         <div class="info">
           <div class="row"><span class="name">${esc(r.username)}</span><span class="time">${fmtTime(r.created_at)}</span></div>
-          <div class="msg">${esc(r.email)}</div>
+          <div class="msg" title="${esc(r.email)}">@${esc(r.userid)} 想添加你为好友</div>
         </div>
         <div class="item-actions">
           <button class="md-btn small tonal" data-action="accept" data-req="${r.id}">接受</button>
           <button class="md-btn small text danger" data-action="reject" data-req="${r.id}">拒绝</button>
         </div>
+      </div>
+    `;
+  }
+
+  /** 我发出的邀请项（新朋友页下半部分） */
+  function outgoingItem(r) {
+    return `
+      <div class="list-item" style="cursor:default;">
+        <div class="avatar"><img src="${esc(avatarUrl(r))}" alt="${esc(r.username)}"></div>
+        <div class="info">
+          <div class="row"><span class="name">${esc(r.username)}</span><span class="time">${fmtTime(r.created_at)}</span></div>
+          <div class="msg" title="${esc(r.email)}">已向 @${esc(r.userid)} 发出邀请，等待对方处理</div>
+        </div>
+        <div class="item-actions"><span class="chip pending">等待处理</span></div>
       </div>
     `;
   }
@@ -154,14 +179,102 @@
         <div class="avatar"><img src="${esc(avatarUrl(f))}" alt="${esc(f.username)}"></div>
         <div class="info">
           <div class="row"><span class="name">${esc(f.username)}</span></div>
-          <div class="msg">${Number(f.is_banned) === 1 ? '账号已被封禁' : '发消息'}</div>
+          <div class="msg">@${esc(f.userid)}${Number(f.is_banned) === 1 ? ' · 账号已被封禁' : ''}</div>
         </div>
         <span class="trailing" style="color:var(--md-on-surface-variant);">${icon('chevron', 20)}</span>
       </div>
     `;
   }
 
-  /* ================= 渲染：PC ================= */
+  /** 空状态 */
+  function emptyState(iconName, text) {
+    return `
+      <div class="empty-state">
+        <div class="big">${icon(iconName, 44)}</div>
+        <div>${esc(text)}</div>
+      </div>
+    `;
+  }
+
+  /* ================= PC：左栏（入口 + 好友） ================= */
+
+  function leftListHTML() {
+    const badge = state.incoming.length > 0
+      ? `<span class="count-badge">${state.incoming.length}</span>` : '';
+    return `
+      <div class="list-item entry ${state.view === 'new' ? 'active' : ''}" data-entry="new">
+        <div class="icon-box">${icon('notif')}</div>
+        <div class="info">
+          <div class="name">新朋友</div>
+          <div class="msg">有人向你发送好友邀请</div>
+        </div>
+        ${badge}
+      </div>
+      <div class="list-item entry ${state.view === 'add' ? 'active' : ''}" data-entry="add">
+        <div class="icon-box">${icon('person_add')}</div>
+        <div class="info">
+          <div class="name">添加好友</div>
+          <div class="msg">搜索用户并邀请</div>
+        </div>
+      </div>
+      <div class="list-section-label">我的好友（${state.friends.length}）</div>
+      ${state.friends.length === 0
+        ? '<div style="padding:8px 16px;color:var(--md-on-surface-variant);font-size:13px;">还没有好友，点击上方「添加好友」邀请一位吧</div>'
+        : state.friends.map(friendItem).join('')}
+    `;
+  }
+
+  /* ================= PC：右栏（按入口切换） ================= */
+
+  function newFriendsPanelHTML() {
+    return `
+      <div class="mgmt-header"><span class="title">新朋友</span></div>
+      <div class="mgmt-body">
+        <div class="list-section-label" style="padding-left:0;">收到的邀请（${state.incoming.length}）</div>
+        ${state.incoming.length === 0
+          ? '<div style="padding:8px 0 16px;color:var(--md-on-surface-variant);font-size:14px;">暂无好友邀请，别人邀请你时会出现在这里</div>'
+          : `<div class="list-items" style="padding:0;">${state.incoming.map(incomingItem).join('')}</div>`}
+        <div class="list-section-label" style="padding-left:0;margin-top:12px;">我发出的邀请（${state.outgoing.length}）</div>
+        ${state.outgoing.length === 0
+          ? '<div style="padding:8px 0 16px;color:var(--md-on-surface-variant);font-size:14px;">还没有发出邀请，去「添加好友」邀请别人吧</div>'
+          : `<div class="list-items" style="padding:0;">${state.outgoing.map(outgoingItem).join('')}</div>`}
+      </div>
+    `;
+  }
+
+  function addFriendPanelHTML() {
+    return `
+      <div class="mgmt-header"><span class="title">添加好友</span></div>
+      <div class="mgmt-search-row">
+        <div class="search-field">
+          ${icon('search')}
+          <input id="invite-search" placeholder="输入用户ID / 用户名 / 邮箱搜索" value="${esc(state.q)}">
+        </div>
+        <button class="md-btn filled" id="invite-search-btn">${state.searching ? '搜索中…' : '搜索'}</button>
+      </div>
+      <div class="mgmt-body" id="invite-results">
+        ${inviteResultsHTML()}
+      </div>
+    `;
+  }
+
+  function inviteResultsHTML() {
+    if (state.searching) {
+      return '<div style="padding:24px;color:var(--md-on-surface-variant);font-size:14px;">搜索中…</div>';
+    }
+    if (state.results === null) {
+      return emptyState('person_add', '输入用户ID / 用户名 / 邮箱搜索用户，发送好友邀请');
+    }
+    if (state.results.length === 0) {
+      return emptyState('search', '没有找到匹配的用户');
+    }
+    return `
+      <div class="list-section-label" style="padding-left:0;">搜索结果（${state.results.length}）</div>
+      <div class="list-items" style="padding:0;">
+        ${state.results.map(searchResultItem).join('')}
+      </div>
+    `;
+  }
 
   function renderPC() {
     app.innerHTML = `
@@ -178,123 +291,64 @@
           <div class="list-items" id="left-list">${leftListHTML()}</div>
         </div>
         <div class="content">
-          <div class="mgmt-header">
-            <span class="title">邀请好友</span>
-          </div>
-          <div class="mgmt-search-row">
-            <div class="search-field">
-              ${icon('search')}
-              <input id="invite-search" placeholder="输入用户名或邮箱搜索用户" value="${esc(state.q)}">
-            </div>
-            <button class="md-btn filled" id="invite-search-btn">${state.searching ? '搜索中…' : '搜索'}</button>
-          </div>
-          <div class="mgmt-body" id="invite-results">
-            ${inviteResultsHTML()}
-          </div>
+          ${state.view === 'new' ? newFriendsPanelHTML() : addFriendPanelHTML()}
         </div>
       </div>
     `;
     bindEvents();
   }
 
-  function leftListHTML() {
-    return `
-      <div class="list-section-label">新朋友（${state.incoming.length}）</div>
-      ${state.incoming.length === 0
-        ? '<div style="padding:8px 16px;color:var(--md-on-surface-variant);font-size:13px;">暂无好友邀请</div>'
-        : state.incoming.map(incomingItem).join('')}
-      <div class="list-section-label">我的好友（${state.friends.length}）</div>
-      ${state.friends.length === 0
-        ? '<div style="padding:8px 16px;color:var(--md-on-surface-variant);font-size:13px;">还没有好友，用右侧搜索邀请一位吧</div>'
-        : state.friends.map(friendItem).join('')}
-    `;
-  }
-
-  function inviteResultsHTML() {
-    if (state.searching) {
-      return '<div style="padding:24px;color:var(--md-on-surface-variant);font-size:14px;">搜索中…</div>';
-    }
-    if (state.results === null) {
-      return `
-        <div class="empty-state">
-          <div class="big">${icon('person_add', 44)}</div>
-          <div>输入用户名或邮箱搜索用户，发送好友邀请</div>
-        </div>
-      `;
-    }
-    if (state.results.length === 0) {
-      return `
-        <div class="empty-state">
-          <div class="big">${icon('search', 44)}</div>
-          <div>没有找到匹配的用户</div>
-        </div>
-      `;
-    }
-    return `
-      <div class="list-section-label">搜索结果（${state.results.length}）</div>
-      <div class="list-items" style="padding:0;">
-        ${state.results.map(searchResultItem).join('')}
-      </div>
-    `;
-  }
-
-  /** 局部刷新左栏与搜索结果（不重绘输入框，保持焦点） */
-  function renderLists() {
-    const left = document.getElementById('left-list');
-    if (left) left.innerHTML = leftListHTML();
+  /** 局部刷新：搜索后只更新结果区，不重绘搜索框（保持焦点） */
+  function renderResultArea() {
     const results = document.getElementById('invite-results');
     if (results) results.innerHTML = inviteResultsHTML();
+    const mResults = document.getElementById('m-invite-results');
+    if (mResults) mResults.innerHTML = mSearchResultsHTML();
     bindListActions();
   }
 
-  /* ================= 渲染：移动端 ================= */
+  /* ================= 移动端 ================= */
 
   function renderMobile() {
+    if (state.mobileView === 'new') return renderMobileNew();
+    if (state.mobileView === 'add') return renderMobileAdd();
+    renderMobileMain();
+  }
+
+  /** 通讯录主页：入口列表 + 好友 */
+  function renderMobileMain() {
+    const badge = state.incoming.length > 0
+      ? `<span class="count-badge">${state.incoming.length}</span>` : '';
     app.innerHTML = `
       <div class="mobile">
         <div class="top-bar centered"><span class="title">通讯录</span></div>
         <div class="mobile-content">
           <div class="scroll-area">
-            <div class="m-list-section" style="padding:12px 16px 0;">
-              <div class="search-field">
-                ${icon('search')}
-                <input id="invite-search" placeholder="输入用户名或邮箱搜索用户" value="${esc(state.q)}">
+            <div class="m-list-section" style="padding-top:8px;">
+              <div class="m-list-item" data-entry="new">
+                <div class="leading-icon icon-box" style="width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;">${icon('notif')}</div>
+                <span class="label">新朋友<br><span style="font-size:12px;color:var(--md-on-surface-variant);">有人向你发送好友邀请</span></span>
+                <span class="trailing" style="display:flex;align-items:center;gap:8px;">${badge}${icon('chevron')}</span>
               </div>
-            </div>
-            <div class="m-list-section">
-              <div class="list-section-label" style="padding:8px 16px 4px;">新朋友（${state.incoming.length}）</div>
-              ${state.incoming.length === 0
-                ? '<div style="padding:4px 16px 8px;color:var(--md-on-surface-variant);font-size:13px;">暂无好友邀请</div>'
-                : state.incoming.map((r) => `
-                    <div class="m-list-item" style="cursor:default;">
-                      <div class="leading-icon" style="width:44px;height:44px;border-radius:50%;overflow:hidden;">
-                        <img src="${esc(avatarUrl(r))}" style="width:100%;height:100%;object-fit:cover;">
-                      </div>
-                      <span class="label">${esc(r.username)}<br><span style="font-size:12px;color:var(--md-on-surface-variant);">${esc(r.email)}</span></span>
-                      <span class="trailing" style="display:flex;gap:6px;">
-                        <button class="md-btn small tonal" data-action="accept" data-req="${r.id}">接受</button>
-                        <button class="md-btn small text danger" data-action="reject" data-req="${r.id}">拒绝</button>
-                      </span>
-                    </div>
-                  `).join('')}
+              <div class="m-list-item" data-entry="add">
+                <div class="leading-icon icon-box" style="width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;">${icon('person_add')}</div>
+                <span class="label">添加好友<br><span style="font-size:12px;color:var(--md-on-surface-variant);">搜索用户并邀请</span></span>
+                <span class="trailing">${icon('chevron')}</span>
+              </div>
             </div>
             <div class="m-list-section">
               <div class="list-section-label" style="padding:8px 16px 4px;">我的好友（${state.friends.length}）</div>
               ${state.friends.length === 0
-                ? '<div style="padding:4px 16px 8px;color:var(--md-on-surface-variant);font-size:13px;">还没有好友</div>'
+                ? '<div style="padding:4px 16px 8px;color:var(--md-on-surface-variant);font-size:13px;">还没有好友，点击上方「添加好友」邀请一位吧</div>'
                 : state.friends.map((f) => `
                     <div class="m-list-item" data-friend="${f.id}">
                       <div class="leading-icon" style="width:44px;height:44px;border-radius:50%;overflow:hidden;">
                         <img src="${esc(avatarUrl(f))}" style="width:100%;height:100%;object-fit:cover;">
                       </div>
-                      <span class="label">${esc(f.username)}</span>
+                      <span class="label">${esc(f.username)}<br><span style="font-size:12px;color:var(--md-on-surface-variant);">@${esc(f.userid)}</span></span>
                       <span class="trailing">${icon('chevron')}</span>
                     </div>
                   `).join('')}
-            </div>
-            <div class="m-list-section">
-              <div class="list-section-label" style="padding:8px 16px 4px;">邀请好友</div>
-              <div id="m-invite-results">${mInviteResultsHTML()}</div>
             </div>
             <div style="height:24px;"></div>
           </div>
@@ -315,16 +369,85 @@
     bindEvents();
   }
 
-  function mInviteResultsHTML() {
-    if (state.searching) return '<div style="padding:8px 16px;color:var(--md-on-surface-variant);font-size:13px;">搜索中…</div>';
-    if (!state.results) return '<div style="padding:4px 16px 8px;color:var(--md-on-surface-variant);font-size:13px;">搜索后发送好友邀请</div>';
-    if (state.results.length === 0) return '<div style="padding:4px 16px 8px;color:var(--md-on-surface-variant);font-size:13px;">没有找到匹配的用户</div>';
+  /** 子页：新朋友（收到的邀请在上，我发出的邀请在下） */
+  function renderMobileNew() {
+    app.innerHTML = `
+      <div class="mobile">
+        <div class="top-bar">
+          <button class="back-btn" data-entry="back">${icon('back')}</button>
+          <span class="title" style="margin-left:52px;">新朋友</span>
+        </div>
+        <div class="mobile-content">
+          <div class="scroll-area" style="padding:12px 16px;">
+            <div class="list-section-label" style="padding:8px 0 4px;">收到的邀请（${state.incoming.length}）</div>
+            ${state.incoming.length === 0
+              ? '<div style="padding:8px 0;color:var(--md-on-surface-variant);font-size:13px;">暂无好友邀请，别人邀请你时会出现在这里</div>'
+              : state.incoming.map((r) => `
+                  <div class="m-list-item" style="cursor:default;">
+                    <div class="leading-icon" style="width:44px;height:44px;border-radius:50%;overflow:hidden;">
+                      <img src="${esc(avatarUrl(r))}" style="width:100%;height:100%;object-fit:cover;">
+                    </div>
+                    <span class="label">${esc(r.username)}<br><span style="font-size:12px;color:var(--md-on-surface-variant);">@${esc(r.userid)} · ${fmtTime(r.created_at)}</span></span>
+                    <span class="trailing" style="display:flex;gap:6px;">
+                      <button class="md-btn small tonal" data-action="accept" data-req="${r.id}">接受</button>
+                      <button class="md-btn small text danger" data-action="reject" data-req="${r.id}">拒绝</button>
+                    </span>
+                  </div>
+                `).join('')}
+            <div class="list-section-label" style="padding:16px 0 4px;">我发出的邀请（${state.outgoing.length}）</div>
+            ${state.outgoing.length === 0
+              ? '<div style="padding:8px 0;color:var(--md-on-surface-variant);font-size:13px;">还没有发出邀请</div>'
+              : state.outgoing.map((r) => `
+                  <div class="m-list-item" style="cursor:default;">
+                    <div class="leading-icon" style="width:44px;height:44px;border-radius:50%;overflow:hidden;">
+                      <img src="${esc(avatarUrl(r))}" style="width:100%;height:100%;object-fit:cover;">
+                    </div>
+                    <span class="label">${esc(r.username)}<br><span style="font-size:12px;color:var(--md-on-surface-variant);">已向 @${esc(r.userid)} 发出邀请</span></span>
+                    <span class="trailing"><span class="chip pending">等待处理</span></span>
+                  </div>
+                `).join('')}
+            <div style="height:24px;"></div>
+          </div>
+        </div>
+      </div>
+    `;
+    bindEvents();
+  }
+
+  /** 子页：添加好友（搜索框 + 搜索结果发邀请） */
+  function renderMobileAdd() {
+    app.innerHTML = `
+      <div class="mobile">
+        <div class="top-bar">
+          <button class="back-btn" data-entry="back">${icon('back')}</button>
+          <span class="title" style="margin-left:52px;">添加好友</span>
+        </div>
+        <div class="mobile-content">
+          <div class="scroll-area" style="padding:12px 16px;">
+            <div class="search-field" style="margin-bottom:12px;">
+              ${icon('search')}
+              <input id="invite-search" placeholder="输入用户ID / 用户名 / 邮箱搜索" value="${esc(state.q)}">
+            </div>
+            <button class="md-btn filled block" id="invite-search-btn" style="margin-bottom:8px;">${state.searching ? '搜索中…' : '搜索'}</button>
+            <div id="m-invite-results">${mSearchResultsHTML()}</div>
+            <div style="height:24px;"></div>
+          </div>
+        </div>
+      </div>
+    `;
+    bindEvents();
+  }
+
+  function mSearchResultsHTML() {
+    if (state.searching) return '<div style="padding:8px 0;color:var(--md-on-surface-variant);font-size:13px;">搜索中…</div>';
+    if (!state.results) return '<div style="padding:4px 0 8px;color:var(--md-on-surface-variant);font-size:13px;">搜索用户ID / 用户名 / 邮箱后发送好友邀请</div>';
+    if (state.results.length === 0) return '<div style="padding:4px 0 8px;color:var(--md-on-surface-variant);font-size:13px;">没有找到匹配的用户</div>';
     return state.results.map((u) => `
       <div class="m-list-item" style="cursor:default;">
         <div class="leading-icon" style="width:44px;height:44px;border-radius:50%;overflow:hidden;">
           <img src="${esc(avatarUrl(u))}" style="width:100%;height:100%;object-fit:cover;">
         </div>
-        <span class="label">${esc(u.username)}<br><span style="font-size:12px;color:var(--md-on-surface-variant);">${esc(u.email)}</span></span>
+        <span class="label">${esc(u.username)}<br><span style="font-size:12px;color:var(--md-on-surface-variant);">@${esc(u.userid)} · ${esc(u.email)}</span></span>
         <span class="trailing">${userActionBtn(u, true)}</span>
       </div>
     `).join('');
@@ -355,6 +478,21 @@
 
   function bindEvents() {
     bindListActions();
+
+    // 左栏入口 / 移动端入口：new 新朋友 | add 添加好友（PC 切右栏，移动端切子页）
+    app.querySelectorAll('[data-entry]').forEach((el) => {
+      const v = el.dataset.entry;
+      el.onclick = () => {
+        if (v === 'back') {          // 移动端子页返回
+          state.mobileView = 'main';
+        } else if (state.isMobile) {
+          state.mobileView = v;
+        } else {
+          state.view = v;            // PC 切换右栏页面
+        }
+        render();
+      };
+    });
 
     const railChat = document.getElementById('rail-chat');
     if (railChat) railChat.onclick = () => { location.href = PAGE_URL.app; };

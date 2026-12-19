@@ -53,12 +53,13 @@ function q(string $key, ?int $default = null): ?int
 try {
     // ==================== 认证 ====================
     if ($route === 'auth/login' && $method === 'POST') {
-        $login    = Validator::str($in, 'login', 1, 120, '用户名或邮箱');
+        $login    = Validator::str($in, 'login', 1, 120, '用户ID或邮箱');
         $password = (string)($in['password'] ?? '');
         if ($password === '') {
             throw AppException::validation('密码不能为空');
         }
 
+        // 登录凭据：userid（登录ID）或邮箱任一匹配；username 为展示名不参与登录
         $user = UserRepository::findByLogin($login);
         if ($user === null || !password_verify($password, $user['password_hash'])) {
             throw AppException::badCredentials();
@@ -217,19 +218,86 @@ try {
 
     if ($route === 'admin/users' && $method === 'POST') {
         Auth::requireAdmin();
+        $userid   = Validator::userid($in, 'userid', '用户ID');
         $username = Validator::username($in, 'username', '用户名');
         $email    = Validator::email($in);
         $password = Validator::password($in);
         $role     = (($in['role'] ?? 'user') === 'admin') ? 'admin' : 'user';
 
-        if (UserRepository::usernameExists($username)) {
-            throw AppException::conflict('用户名已存在');
+        if (UserRepository::useridExists($userid)) {
+            throw AppException::conflict('用户ID已存在（登录ID不可重复）');
         }
         if (UserRepository::emailExists($email)) {
             throw AppException::conflict('邮箱已被使用');
         }
-        $user = UserRepository::create($username, $email, password_hash($password, PASSWORD_DEFAULT), $role);
+        $user = UserRepository::create(
+            $userid,
+            $username,
+            $email,
+            password_hash($password, PASSWORD_DEFAULT),
+            $role
+        );
         Response::ok(['user' => UserRepository::toPublic($user)], '用户创建成功');
+    }
+
+    // 编辑用户（点击用户后修改资料）：局部更新，传哪个字段改哪个
+    if (preg_match('#^admin/users/(\d+)$#', $route, $m) && $method === 'PUT') {
+        $me = Auth::requireAdmin();
+        $id = (int)$m[1];
+        if (UserRepository::findById($id) === null) {
+            throw AppException::userNotFound();
+        }
+
+        $fields = [];
+
+        // 登录ID：修改后可用新 userid 登录，全局唯一
+        if (isset($in['userid']) && trim((string)$in['userid']) !== '') {
+            $userid = Validator::userid($in, 'userid', '用户ID');
+            if (UserRepository::useridExists($userid, $id)) {
+                throw AppException::conflict('用户ID已存在（登录ID不可重复）');
+            }
+            $fields['userid'] = $userid;
+        }
+
+        // 展示名：可重复
+        if (isset($in['username']) && trim((string)$in['username']) !== '') {
+            $fields['username'] = Validator::username($in, 'username', '用户名');
+        }
+
+        if (isset($in['email']) && trim((string)$in['email']) !== '') {
+            $email = Validator::email($in);
+            if (UserRepository::emailExists($email, $id)) {
+                throw AppException::conflict('邮箱已被使用');
+            }
+            $fields['email'] = $email;
+        }
+
+        // 密码重置：留空/不传 = 不修改
+        if (isset($in['password']) && (string)$in['password'] !== '') {
+            $password = Validator::password($in);
+            $fields['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
+        }
+
+        // 角色：不能修改自己的角色（唯一管理员的自我保护）；
+        // adminCount 检查为纵深防御（正常流程下目标非自己时管理员数 ≥2，此分支不会触发）
+        if (isset($in['role']) && in_array($in['role'], ['admin', 'user'], true)) {
+            if ($id === (int)$me['id'] && $in['role'] !== $me['role']) {
+                throw AppException::validation('不能修改自己的角色');
+            }
+            if ($in['role'] === 'user'
+                && UserRepository::findById($id)['role'] === 'admin'
+                && UserRepository::adminCount() <= 1) {
+                throw AppException::validation('系统至少需要保留一名管理员');
+            }
+            $fields['role'] = $in['role'];
+        }
+
+        if ($fields === []) {
+            throw AppException::validation('没有需要修改的字段');
+        }
+
+        $u = UserRepository::update($id, $fields);
+        Response::ok(['user' => UserRepository::toPublic($u)], '用户信息已更新');
     }
 
     if (preg_match('#^admin/users/(\d+)/ban$#', $route, $m) && $method === 'POST') {

@@ -21,8 +21,8 @@
           ` : ''}
           <div class="form-grid">
             <div class="form-field">
-              <label for="login-name">用户名或邮箱</label>
-              <input id="login-name" type="text" autocomplete="username" placeholder="输入用户名或邮箱">
+              <label for="login-name">用户ID或邮箱</label>
+              <input id="login-name" type="text" autocomplete="username" placeholder="输入用户ID或邮箱">
             </div>
             <div class="form-field">
               <label for="login-pass">密码</label>
@@ -48,13 +48,13 @@
       const name = document.getElementById('login-name').value.trim();
       const pass = document.getElementById('login-pass').value;
       state.error = '';
-      if (!name) { state.error = '请输入用户名或邮箱'; render(); return; }
+      if (!name) { state.error = '请输入用户ID或邮箱'; render(); return; }
       if (!pass) { state.error = '请输入密码'; render(); return; }
 
       state.loading = true;
       render();
       try {
-        // 登录支持用户名或邮箱任一匹配（后端 findByLogin）
+        // 登录支持用户ID（userid）或邮箱任一匹配（后端 findByLogin）；username 为展示名不参与登录
         await api(API_ROUTES.login, { method: 'POST', body: { login: name, password: pass } });
         location.href = PAGE_URL.app;
       } catch (e) {

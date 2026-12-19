@@ -26,6 +26,7 @@
       'site'       => $siteName,
       'me'         => [
           'id'       => (int)$user['id'],
+          'userid'   => $user['userid'],
           'username' => $user['username'],
       ],
   ], JSON_UNESCAPED_UNICODE) ?>;

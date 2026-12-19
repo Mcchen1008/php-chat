@@ -17,7 +17,7 @@
     dbError: '',
     migrateSteps: null,   // 建表步骤清单
     migrating: false,
-    admin: { username: '', email: '', password: '', confirm: '' },
+    admin: { userid: '', username: '', email: '', password: '', confirm: '' },
     adminError: '',
     adminLoading: false,
   };
@@ -188,8 +188,12 @@
         </div>
         <div class="form-grid">
           <div class="form-field">
-            <label>管理员用户名</label>
-            <input id="adm-name" value="${esc(a.username)}" placeholder="2-32 位，中文/字母/数字/下划线">
+            <label>用户ID（登录名）</label>
+            <input id="adm-userid" value="${esc(a.userid)}" placeholder="3-32 位，字母/数字/下划线，唯一不可重复">
+          </div>
+          <div class="form-field">
+            <label>用户名（展示名）</label>
+            <input id="adm-name" value="${esc(a.username)}" placeholder="2-32 位，中文/字母/数字/下划线，可重复">
           </div>
           <div class="form-field">
             <label>邮箱</label>
@@ -225,7 +229,8 @@
           <div class="auth-sub">install.lock 已生成，安装向导已关闭；再次访问安装页会提示“已安装”</div>
         </div>
         <div class="about-row"><span>站点名称</span><span class="value">IM Chat</span></div>
-        <div class="about-row"><span>管理员账号</span><span class="value">${esc(state.admin.username)}</span></div>
+        <div class="about-row"><span>用户ID（登录名）</span><span class="value">${esc(state.admin.userid)}</span></div>
+        <div class="about-row"><span>用户名（展示名）</span><span class="value">${esc(state.admin.username)}</span></div>
         <div class="about-row"><span>MySQL 版本</span><span class="value">${esc(state.mysqlVersion || '-')}</span></div>
         <div class="auth-actions">
           <button class="md-btn filled block" id="go-login">进入登录页</button>
@@ -355,6 +360,7 @@
       const bindA = (id, key) => {
         document.getElementById(id).addEventListener('input', (e) => { state.admin[key] = e.target.value; });
       };
+      bindA('adm-userid', 'userid');
       bindA('adm-name', 'username');
       bindA('adm-email', 'email');
       bindA('adm-pass', 'password');
@@ -364,7 +370,11 @@
         if (state.adminLoading) return;
         const errEl = document.getElementById('adm-error');
         errEl.textContent = '';
-        // 前端先行校验
+        // 前端先行校验（最终以后端为准）
+        if (!/^[A-Za-z0-9][A-Za-z0-9_]{2,31}$/.test(state.admin.userid.trim())) {
+          errEl.textContent = '用户ID需 3-32 位，仅字母/数字/下划线，且以字母或数字开头';
+          return;
+        }
         if (state.admin.password !== state.admin.confirm) {
           errEl.textContent = '两次输入的密码不一致';
           return;
@@ -374,6 +384,7 @@
         if (btn) { btn.disabled = true; btn.textContent = '创建中…'; }
         try {
           await installApi('create_admin', {
+            userid: state.admin.userid.trim(),
             username: state.admin.username,
             email: state.admin.email,
             password: state.admin.password,
