@@ -10,9 +10,12 @@ php-chat/
 ├── config.example.php         # 配置文件示例（config.php 由安装向导生成，不入库）
 ├── config.php                 # 【安装后生成】数据库与应用配置
 ├── install.lock               # 【安装后生成】安装完成标志，存在即视为已安装
+├── uploads/                   # 【运行时生成】品牌与群头像上传目录（uploads/branding/）
 ├── sql/
-│   ├── schema.sql             # 建表 SQL（users / friend_requests / friendships / messages）
-│   └── migrate-v1.1-userid.sql # v1.0 → v1.1 升级 SQL（userid 与 username 分离，手动导入用）
+│   ├── schema.sql             # 建表 SQL（users / friend_requests / friendships / messages /
+│   │                          #   settings / groups / group_members / group_messages 共 8 张）
+│   ├── migrate-v1.1-userid.sql    # v1.0 → v1.1 升级 SQL（userid 与 username 分离，手动导入用）
+│   └── migrate-v1.2-groups-settings.sql # v1.1 → v1.2 升级 SQL（系统设置 + 群聊四张表）
 ├── src/                       # 后端核心类（全部被 src/bootstrap.php 加载）
 │   ├── bootstrap.php          # 全局引导：环境设置 + 类加载（所有入口第一步 include）
 │   ├── Config.php             # 配置加载（点号取值，isInstalled() 检查 install.lock）
@@ -24,7 +27,10 @@ php-chat/
 │   ├── Install.php            # 安装状态辅助（install.lock 读写）
 │   ├── UserRepository.php     # 用户表数据访问
 │   ├── FriendRepository.php   # 好友请求 + 好友关系数据访问
-│   ├── MessageRepository.php  # 消息数据访问（含会话列表、增量拉取）
+│   ├── MessageRepository.php  # 单聊消息数据访问（含会话列表、增量拉取）
+│   ├── SettingRepository.php  # 系统设置数据访问（site_name / site_logo / site_icon）
+│   ├── GroupRepository.php    # 群聊 + 群成员数据访问（含未读游标、成员管理）
+│   ├── GroupMessageRepository.php # 群消息数据访问（与单聊同套扩展点）
 │   └── Messaging/             # 消息队列扩展点（第一阶段为空实现）
 │       ├── MessagePublisherInterface.php
 │       ├── NullPublisher.php
@@ -35,12 +41,12 @@ php-chat/
 │   ├── friends.php            # 通讯录外壳
 │   └── admin.php              # 管理后台外壳
 ├── assets/
-│   ├── css/app.css            # Material You 全量样式（demo 原版 + 明暗主题扩展）
-│   ├── js/core.js             # 核心：接口地址集中定义 / 请求封装 / 主题 / 图标 / 工具
+│   ├── css/app.css            # Material You 全量样式（demo 原版 + 主题扩展 + v1.2 群聊/气泡头像）
+│   ├── js/core.js             # 核心：接口地址集中定义 / 请求封装 / multipart 上传 / 主题 / 图标
 │   ├── js/login.js            # 登录页逻辑
-│   ├── js/app.js              # 聊天页逻辑（PC + 移动端）
+│   ├── js/app.js              # 聊天页逻辑（PC + 移动端；单聊/群聊；气泡头像；群设置面板）
 │   ├── js/friends.js          # 通讯录逻辑（新朋友独立页面 / 添加好友 / 我的好友）
-│   ├── js/admin.js            # 管理后台逻辑（创建 / 点击编辑 / 封禁 / 解封）
+│   ├── js/admin.js            # 管理后台逻辑（用户 / 群聊管理 / 系统设置；PC + 移动端）
 │   ├── js/install.js          # 安装向导逻辑
 │   └── img/
 │       ├── avatar-default.svg # 统一默认头像（第一阶段所有用户共用）
@@ -50,7 +56,7 @@ php-chat/
 │   ├── STRUCTURE.md           # 本文件
 │   └── QUEUE-EXTENSION.md     # 消息队列扩展点说明
 ├── tools/
-│   ├── smoke_test.py          # API 冒烟测试（自检，全新环境运行）
+│   ├── smoke_test.py          # API 冒烟测试（自检，全新环境运行，含 v1.2 群聊/设置用例）
 │   └── migrate_v1_1.php       # v1.0 → v1.1 自动迁移（幂等，CLI 执行）
 └── README.md
 ```
@@ -65,6 +71,7 @@ php-chat/
 | `index.php?page=login` | `views/login.php` | 已登录则 302 回主界面 |
 | `index.php` 或 `?page=app` | `views/app.php` | 未登录 302 → 登录页；封禁则销毁会话并带提示跳登录 |
 | `index.php?chat={好友ID}` | `views/app.php`（boot.chat 深链，自动打开该会话） | 同上 |
+| `index.php?chat=group-{群ID}` | `views/app.php`（深链打开群聊） | 同上 |
 | `index.php?page=friends` | `views/friends.php` | 需登录 |
 | `index.php?page=admin` | `views/admin.php` | 需登录且 `role=admin`，否则 302 回主界面 |
 | 其他 `?page=xxx` | 兜底为主界面 | 同上 |
@@ -128,5 +135,9 @@ if (!in_array($page, ['login', 'app', 'friends', 'admin', 'mypage'], true)) {
 | friend_requests | id、from_user_id、to_user_id、status(pending/accepted/rejected)、created_at、updated_at；(from,to) 唯一 —— 同方向仅一条记录，被拒绝后重新邀请复用该行 |
 | friendships | user_id、friend_id、created_at；双向两行方案（A-B 好友存 (A,B) 与 (B,A)），"我的好友"单条件可查，唯一键防重 |
 | messages | 自增 id（增量拉取游标）、sender_id、receiver_id、content、is_read（已读预留）、status（MQ 投递状态预留）、client_msg_id（幂等键预留）、created_at DATETIME(3) |
+| settings | name（主键：site_name / site_logo / site_icon）、value、updated_at；安装后无行时全部走默认值 |
+| groups | 自增 id、name、avatar（空串=默认群图标）、description（预留）、owner_id（群主）、status（预留：0 正常 / 1 已解散）、created_at |
+| group_members | (group_id, user_id) 唯一；role(owner/member，群主身份同时由 groups.owner_id 表达)、last_read_id（群未读游标：unread = 群内 id > last_read_id）、joined_at |
+| group_messages | 自增 id（增量游标）、group_id、sender_id、content、status（MQ 投递状态预留）、client_msg_id（幂等键预留）、created_at DATETIME(3) |
 
 详细扩展点见 `docs/QUEUE-EXTENSION.md`。

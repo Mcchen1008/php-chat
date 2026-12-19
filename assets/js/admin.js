@@ -1,17 +1,26 @@
 /* ============================================================
  * IM Chat · 管理后台（仅 role=admin 可访问，index.php 已做服务端校验）
- * 功能：创建用户 / 点击用户编辑 / 封禁 / 解封 / 用户列表与统计
+ * 功能：用户管理 / 群聊管理 / 系统设置（v1.2 新增后两者）
  *
  * v1.1：用户ID（userid，登录名，唯一）与用户名（username，展示名，可重复）分离；
  *       点击用户行弹出编辑对话框，可修改登录ID、展示名、邮箱、重置密码与角色。
+ * v1.2：群聊管理（查看/解散群聊）；系统设置（站点名称 / Logo / 浏览器图标上传）；
+ *       移动端完整适配：菜单 + 各面板全屏切换，管理员在手机上同样可用。
  * ============================================================ */
 (function () {
-  const boot = window.__BOOT__ || { page: 'admin', site: 'IM Chat', me: { id: 0, userid: '', username: '' } };
+  const boot = window.__BOOT__ || { page: 'admin', site: 'IM Chat', site_logo: '', site_icon: '', me: { id: 0, userid: '', username: '' } };
   const R = API_ROUTES;
   const state = {
     isMobile: window.innerWidth < 768,
+    mobileView: 'menu',           // 移动端：menu 功能菜单 | panel 具体面板
+    activeTab: 'users',           // users 用户管理 | groups 群聊管理 | system 系统设置
     users: [],
     stats: { total: 0, active: 0, banned: 0, admins: 0 },
+    groups: [],
+    settings: { site_name: 'IM Chat', site_logo: '', site_icon: '' },
+    settingsForm: { site_name: '', site_logo: '', site_icon: '' },   // 表单暂存（含未保存的上传结果）
+    settingsSaving: false,
+    uploading: '',                // 正在上传的品牌资源：logo | icon | ''
     dialogOpen: false,            // 创建用户对话框
     form: { userid: '', username: '', email: '', password: '', role: 'user' },
     formError: '',
@@ -36,9 +45,21 @@
     state.stats = data.stats || state.stats;
   }
 
+  async function loadGroups() {
+    const data = await api(R.adminGroups);
+    state.groups = data.list || [];
+  }
+
+  async function loadSettings() {
+    const data = await api(R.adminSettings);
+    state.settings = data.settings || state.settings;
+    state.settingsForm = Object.assign({}, state.settings);   // 表单暂存 = 当前生效值
+  }
+
   async function loadAll() {
+    const jobs = [loadUsers(), loadStats(), loadGroups(), loadSettings()];
     try {
-      await Promise.all([loadUsers(), loadStats()]);
+      await Promise.all(jobs.map((p) => p.catch((e) => { throw e; })));
     } catch (e) {
       if (e.status === 401 || e.status === 403) return redirectToLogin(e.code === 40310);
       toast(e.message, 'error');
@@ -50,7 +71,7 @@
     try {
       await api(banned ? R.adminBan(id) : R.adminUnban(id), { method: 'POST' });
       toast(banned ? '已封禁，该账号立即无法登录与发言' : '已解封', 'success');
-      await loadAll();
+      await Promise.all([loadUsers(), loadStats()]);
       render();
     } catch (e) {
       toast(e.message, 'error');
@@ -86,7 +107,7 @@
       toast('用户创建成功：' + f.username.trim(), 'success');
       state.dialogOpen = false;
       state.form = { userid: '', username: '', email: '', password: '', role: 'user' };
-      await loadAll();
+      await Promise.all([loadUsers(), loadStats()]);
       render();
     } catch (e) {
       state.formError = e.message;
@@ -139,13 +160,74 @@
       toast('已保存对「' + data.user.username + '」的修改', 'success');
       state.editOpen = false;
       state.editUser = null;
-      await loadAll();
+      await Promise.all([loadUsers(), loadStats()]);
       render();
     } catch (e) {
       state.editError = e.message;
       renderEditError();
     } finally {
       state.saving = false;
+    }
+  }
+
+  /* ================= 群聊管理 ================= */
+
+  /** 解散群聊（CASCADE 清理成员与群消息） */
+  function dissolveGroup(id, name) {
+    if (!confirm('确定解散群聊「' + name + '」？群内所有消息将被清除，不可恢复。')) return;
+    api(R.adminGroup(id), { method: 'DELETE' })
+      .then(async () => {
+        toast('群聊「' + name + '」已解散', 'success');
+        await loadGroups();
+        render();
+      })
+      .catch((e) => toast(e.message, 'error'));
+  }
+
+  /* ================= 系统设置 ================= */
+
+  /** 上传品牌图片（Logo / 浏览器图标），成功后写入表单暂存，随“保存设置”一起生效 */
+  async function uploadBrand(kind, file) {
+    state.uploading = kind;
+    render();
+    try {
+      const data = await apiUpload(R.uploadBranding, file, { type: kind === 'logo' ? 'logo' : 'icon' });
+      state.settingsForm[kind === 'logo' ? 'site_logo' : 'site_icon'] = data.url;
+      toast('上传成功，点击“保存设置”生效', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      state.uploading = '';
+      render();
+    }
+  }
+
+  /** 保存系统设置（站点名称 + Logo + 图标，一次性 PUT） */
+  async function saveSettings() {
+    if (state.settingsSaving) return;
+    const f = state.settingsForm;
+    const name = f.site_name.trim();
+    if (name.length < 1 || name.length > 30) {
+      toast('站点名称需在 1 - 30 字符之间', 'error');
+      return;
+    }
+    state.settingsSaving = true;
+    const btn = document.getElementById('settings-save');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      const data = await api(R.adminSettings, {
+        method: 'PUT',
+        body: { site_name: name, site_logo: f.site_logo || '', site_icon: f.site_icon || '' },
+      });
+      state.settings = data.settings;
+      state.settingsForm = Object.assign({}, data.settings);
+      toast('设置已保存，刷新页面后全站生效', 'success');
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      state.settingsSaving = false;
+      if (btn) { btn.disabled = false; btn.textContent = '保存设置'; }
     }
   }
 
@@ -186,7 +268,7 @@
     `;
   }
 
-  function userRow(u) {
+  function userRow(u, compact) {
     const isSelf = Number(u.id) === Number(boot.me.id);
     const banned = Number(u.is_banned) === 1;
     return `
@@ -194,7 +276,7 @@
         <td>${userCell(u)}</td>
         <td><span class="chip ${u.role === 'admin' ? 'admin' : 'user'}">${u.role === 'admin' ? '管理员' : '普通用户'}</span></td>
         <td><span class="chip ${banned ? 'disabled' : 'active'}">${banned ? '已封禁' : '正常'}</span></td>
-        <td style="color:var(--md-on-surface-variant);">${esc(u.created_at)}</td>
+        ${compact ? '' : `<td style="color:var(--md-on-surface-variant);">${esc(u.created_at)}</td>`}
         <td>
           <div class="row-actions">
             ${isSelf
@@ -206,7 +288,7 @@
     `;
   }
 
-  function usersPanelHTML() {
+  function usersPanelHTML(compact) {
     return `
       <div class="mgmt-header">
         <span class="title">用户管理</span>
@@ -221,16 +303,133 @@
       <div class="mgmt-body">
         ${statCards()}
         <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:8px;">提示：点击用户行可编辑登录ID、用户名、邮箱、密码与角色</div>
-        <table class="mgmt-table">
-          <thead>
-            <tr><th>用户</th><th>角色</th><th>状态</th><th>注册时间</th><th>操作</th></tr>
-          </thead>
-          <tbody id="user-tbody">
-            ${state.users.length === 0
-              ? '<tr><td colspan="5" style="text-align:center;color:var(--md-on-surface-variant);padding:32px;">还没有用户，点击右上角“添加用户”创建第一个账号</td></tr>'
-              : state.users.map(userRow).join('')}
-          </tbody>
-        </table>
+        <div style="${compact ? 'overflow-x:auto;' : ''}">
+          <table class="mgmt-table">
+            <thead>
+              <tr><th>用户</th><th>角色</th><th>状态</th>${compact ? '' : '<th>注册时间</th>'}<th>操作</th></tr>
+            </thead>
+            <tbody id="user-tbody">
+              ${state.users.length === 0
+                ? '<tr><td colspan="5" style="text-align:center;color:var(--md-on-surface-variant);padding:32px;">还没有用户，点击右上角“添加用户”创建第一个账号</td></tr>'
+                : state.users.map((u) => userRow(u, compact)).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  /** 群聊管理面板 */
+  function groupsPanelHTML(compact) {
+    return `
+      <div class="mgmt-header">
+        <span class="title">群聊管理</span>
+      </div>
+      <div class="mgmt-search-row">
+        <div class="search-field">${icon('search')}<input id="group-search" placeholder="搜索群名称 / 群主..."></div>
+        <span class="mgmt-count" id="group-count">共 ${state.groups.length} 个群聊</span>
+      </div>
+      <div class="mgmt-body">
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:8px;">提示：解散群聊会同时删除全部群消息，不可恢复</div>
+        <div style="${compact ? 'overflow-x:auto;' : ''}">
+          <table class="mgmt-table">
+            <thead>
+              <tr><th>群聊</th>${compact ? '' : '<th>群主</th>'}<th>成员</th><th>消息</th>${compact ? '' : '<th>创建时间</th>'}<th>操作</th></tr>
+            </thead>
+            <tbody id="group-tbody">
+              ${state.groups.length === 0
+                ? '<tr><td colspan="6" style="text-align:center;color:var(--md-on-surface-variant);padding:32px;">还没有群聊，用户可以在聊天页发起群聊</td></tr>'
+                : state.groups.map((g) => `
+                    <tr data-grow data-group-id="${g.id}">
+                      <td>
+                        <div class="group-cell">
+                          ${g.avatar
+                            ? `<div class="g-avatar"><img src="${esc(g.avatar)}" alt=""></div>`
+                            : `<div class="g-avatar">${icon('group', 22)}</div>`}
+                          <div>
+                            <span class="g-name">${esc(g.name)}</span>
+                            <small class="g-sub">群ID #${g.id}</small>
+                          </div>
+                        </div>
+                      </td>
+                      ${compact ? '' : `<td>${esc(g.owner_name)}<small class="g-sub">@${esc(g.owner_userid)}</small></td>`}
+                      <td>${g.member_count}</td>
+                      <td>${g.message_count}</td>
+                      ${compact ? '' : `<td style="color:var(--md-on-surface-variant);">${esc(g.created_at)}</td>`}
+                      <td>
+                        <div class="row-actions">
+                          <button class="md-btn text danger" data-action="dissolve-group" data-id="${g.id}" data-name="${esc(g.name)}">解散</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  /** 系统设置面板（站点名称 / Logo / 浏览器图标） */
+  function systemPanelHTML() {
+    const f = state.settingsForm;
+    const logoHtml = f.site_logo
+      ? `<img src="${esc(f.site_logo)}" alt="">`
+      : icon('photo', 26);
+    const iconHtml = f.site_icon
+      ? `<img src="${esc(f.site_icon)}" alt="">`
+      : icon('web', 26);
+    return `
+      <div class="mgmt-header">
+        <span class="title">系统设置</span>
+        <div class="actions">
+          <button class="md-btn filled" id="settings-save" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? '保存中…' : '保存设置'}</button>
+        </div>
+      </div>
+      <div class="mgmt-body">
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:16px;">站点名称、Logo 与浏览器图标修改保存后，全站页面刷新即生效</div>
+
+        <div class="section-title">站点名称</div>
+        <div class="brand-row">
+          <div class="brand-preview">${icon('chat', 26)}</div>
+          <div class="info">
+            <div class="label">显示在登录页、侧栏与浏览器标题</div>
+            <input type="text" id="site-name-input" value="${esc(f.site_name)}" placeholder="例如：IM Chat" maxlength="30">
+          </div>
+        </div>
+
+        <div class="section-title">站点 Logo</div>
+        <div class="brand-row">
+          <div class="brand-preview">${logoHtml}</div>
+          <div class="info">
+            <div class="label">聊天页侧栏标题前展示（不设置则只显示文字名称）</div>
+            <div class="desc">支持 jpg / png / gif / webp / svg / ico，最大 2MB</div>
+          </div>
+          <div class="actions">
+            <button class="md-btn tonal small" id="logo-upload-btn" ${state.uploading === 'logo' ? 'disabled' : ''}>${state.uploading === 'logo' ? '上传中…' : icon('upload', 16) + ' 上传'}</button>
+            ${f.site_logo ? `<button class="md-btn text" id="logo-clear-btn">清除</button>` : ''}
+          </div>
+          <input type="file" id="logo-file" accept=".jpg,.jpeg,.png,.gif,.webp,.svg,.ico" hidden>
+        </div>
+
+        <div class="section-title">浏览器图标（favicon）</div>
+        <div class="brand-row">
+          <div class="brand-preview circle">${iconHtml}</div>
+          <div class="info">
+            <div class="label">浏览器标签页图标（不设置则使用默认图标）</div>
+            <div class="desc">建议正方形 png / ico，最大 2MB</div>
+          </div>
+          <div class="actions">
+            <button class="md-btn tonal small" id="icon-upload-btn" ${state.uploading === 'icon' ? 'disabled' : ''}>${state.uploading === 'icon' ? '上传中…' : icon('upload', 16) + ' 上传'}</button>
+            ${f.site_icon ? `<button class="md-btn text" id="icon-clear-btn">清除</button>` : ''}
+          </div>
+          <input type="file" id="icon-file" accept=".jpg,.jpeg,.png,.gif,.webp,.svg,.ico" hidden>
+        </div>
+
+        <div class="section-title">当前生效值</div>
+        <div class="about-row"><span>站点名称</span><span class="value">${esc(state.settings.site_name)}</span></div>
+        <div class="about-row"><span>Logo</span><span class="value">${state.settings.site_logo ? esc(state.settings.site_logo) : '未设置（默认文字）'}</span></div>
+        <div class="about-row"><span>浏览器图标</span><span class="value">${state.settings.site_icon ? esc(state.settings.site_icon) : '未设置（默认图标）'}</span></div>
       </div>
     `;
   }
@@ -238,9 +437,9 @@
   function adminMenuHTML() {
     const tabs = [
       { key: 'users', icon: 'contacts', label: '用户管理', desc: '创建、编辑、封禁与解封', enabled: true },
-      { key: 'groups', icon: 'group', label: '群聊管理', desc: '暂未开放（后续版本）', enabled: false },
+      { key: 'groups', icon: 'group', label: '群聊管理', desc: '查看全部群聊与解散', enabled: true },
+      { key: 'system', icon: 'tune', label: '系统设置', desc: '站点名称、Logo 与图标', enabled: true },
       { key: 'messages', icon: 'shield', label: '消息审核', desc: '暂未开放（后续版本）', enabled: false },
-      { key: 'system', icon: 'tune', label: '系统设置', desc: '暂未开放（后续版本）', enabled: false },
     ];
     return `
       <div class="col-header">
@@ -249,7 +448,7 @@
       </div>
       <div class="list-items">
         ${tabs.map((t) => `
-          <div class="list-item ${t.enabled ? 'active' : 'disabled'}" data-admin-tab="${t.key}">
+          <div class="list-item ${t.enabled ? (state.activeTab === t.key ? 'active' : '') : 'disabled'}" data-admin-tab="${t.key}">
             <div class="icon-box">${icon(t.icon)}</div>
             <div class="info">
               <div class="name">${t.label}</div>
@@ -334,20 +533,27 @@
     `;
   }
 
+  /** 当前激活面板（PC 内容区 / 移动端 panel 视图共用） */
+  function activePanelHTML(compact) {
+    if (state.activeTab === 'groups') return groupsPanelHTML(compact);
+    if (state.activeTab === 'system') return systemPanelHTML();
+    return usersPanelHTML(compact);
+  }
+
   /* ================= 渲染 ================= */
 
   function renderPC() {
     app.innerHTML = `
       <div class="pc">
         <div class="nav-rail">
-          <img class="me" src="assets/img/avatar-default.svg" alt="me">
+          <img class="me" src="${esc(boot.site_logo || 'assets/img/avatar-default.svg')}" alt="site" onerror="this.src='assets/img/avatar-default.svg'">
           <button class="rail-item" id="rail-chat" title="聊天"><span class="indicator">${icon('chat')}</span></button>
           <button class="rail-item" id="rail-contacts" title="通讯录"><span class="indicator">${icon('contacts')}</span></button>
           <div class="spacer"></div>
           <button class="rail-item active" title="管理后台"><span class="indicator">${icon('shield')}</span></button>
         </div>
         <div class="list-col">${adminMenuHTML()}</div>
-        <div class="content">${usersPanelHTML()}</div>
+        <div class="content">${activePanelHTML(false)}</div>
       </div>
       ${dialogHTML()}
       ${editDialogHTML()}
@@ -356,47 +562,49 @@
   }
 
   function renderMobile() {
+    if (state.mobileView === 'panel') {
+      // 移动端具体面板：全屏展示当前 tab 内容（返回按钮回到菜单）
+      const titles = { users: '用户管理', groups: '群聊管理', system: '系统设置' };
+      app.innerHTML = `
+        <div class="mobile">
+          <div class="top-bar">
+            <button class="back-btn" id="m-panel-back">${icon('back')}</button>
+            <span class="title" style="margin-left:52px;">${titles[state.activeTab] || ''}</span>
+            ${state.activeTab === 'users' ? `<button class="action-btn" id="m-add">${icon('person_add')}</button>` : ''}
+          </div>
+          <div class="panel-scroll">${activePanelHTML(true)}</div>
+          ${dialogHTML()}
+          ${editDialogHTML()}
+        </div>
+      `;
+      bindEvents();
+      return;
+    }
+
+    // 移动端功能菜单
+    const tabs = [
+      { key: 'users', icon: 'contacts', label: '用户管理', desc: '创建、编辑、封禁与解封', enabled: true, count: state.users.length },
+      { key: 'groups', icon: 'group', label: '群聊管理', desc: '查看全部群聊与解散', enabled: true, count: state.groups.length },
+      { key: 'system', icon: 'tune', label: '系统设置', desc: '站点名称、Logo 与图标', enabled: true, count: null },
+      { key: 'messages', icon: 'shield', label: '消息审核', desc: '暂未开放（后续版本）', enabled: false, count: null },
+    ];
     app.innerHTML = `
       <div class="mobile">
         <div class="top-bar">
           <button class="back-btn" id="m-back">${icon('back')}</button>
           <span class="title" style="margin-left:52px;">管理后台</span>
-          <button class="action-btn" id="m-add">${icon('person_add')}</button>
         </div>
-        <div class="mobile-content">
-          <div class="scroll-area" style="padding:16px;">
-            ${statCards()}
-            <div class="stat-cards" style="margin:0 0 12px;">
-              <div class="stat-card" style="grid-column:1/-1;padding:12px;">
-                <div style="display:flex;gap:12px;align-items:center;">
-                  <div class="search-field" style="flex:1;height:40px;">
-                    ${icon('search')}<input id="user-search" placeholder="搜索用户ID / 用户名 / 邮箱...">
-                  </div>
-                  <span class="mgmt-count" id="user-count" style="margin:0;">共 ${state.users.length} 人</span>
-                </div>
+        <div class="scroll-area">
+          <div style="padding:16px;">${statCards()}</div>
+          <div class="m-list-section" style="border-top:8px solid var(--md-surface-container);">
+            ${tabs.map((t) => `
+              <div class="m-list-item ${t.enabled ? '' : 'disabled'}" data-admin-tab="${t.key}">
+                <span class="leading-icon">${icon(t.icon)}</span>
+                <span class="label">${t.label}<small style="display:block;font-size:12px;color:var(--md-on-surface-variant);">${t.desc}</small></span>
+                ${t.count !== null ? `<span class="trailing" style="font-size:13px;color:var(--md-on-surface-variant);">${t.count}</span>` : ''}
+                <span class="trailing">${icon('chevron')}</span>
               </div>
-            </div>
-            <div style="color:var(--md-on-surface-variant);font-size:12px;margin-bottom:8px;">点击用户行可编辑</div>
-            <div style="overflow-x:auto;">
-              <table class="mgmt-table">
-                <thead><tr><th>用户</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
-                <tbody id="user-tbody">
-                  ${state.users.map((u) => {
-                    const isSelf = Number(u.id) === Number(boot.me.id);
-                    const banned = Number(u.is_banned) === 1;
-                    return `
-                      <tr data-row data-user-id="${u.id}">
-                        <td>${userCell(u)}</td>
-                        <td><span class="chip ${u.role === 'admin' ? 'admin' : 'user'}">${u.role === 'admin' ? '管理员' : '用户'}</span></td>
-                        <td><span class="chip ${banned ? 'disabled' : 'active'}">${banned ? '已封禁' : '正常'}</span></td>
-                        <td>${isSelf ? '<span class="chip user">当前</span>'
-                          : `<button class="md-btn text" data-action="toggle-ban" data-id="${u.id}" data-banned="${banned ? 1 : 0}">${banned ? '解封' : '封禁'}</button>`}</td>
-                      </tr>
-                    `;
-                  }).join('')}
-                </tbody>
-              </table>
-            </div>
+            `).join('')}
           </div>
         </div>
         ${dialogHTML()}
@@ -414,26 +622,38 @@
   /* ================= 事件 ================= */
 
   function bindEvents() {
-    // 返回聊天
+    // 返回聊天 / 返回菜单
     const back = document.getElementById('admin-back');
     if (back) back.onclick = () => { location.href = PAGE_URL.app; };
     const mBack = document.getElementById('m-back');
     if (mBack) mBack.onclick = () => { location.href = PAGE_URL.app; };
+    const mPanelBack = document.getElementById('m-panel-back');
+    if (mPanelBack) mPanelBack.onclick = () => { state.mobileView = 'menu'; render(); };
     const railChat = document.getElementById('rail-chat');
     if (railChat) railChat.onclick = () => { location.href = PAGE_URL.app; };
     const railContacts = document.getElementById('rail-contacts');
     if (railContacts) railContacts.onclick = () => { location.href = PAGE_URL.friends; };
+
+    // tab 切换（PC：切换内容区；移动端：进入对应面板）
+    app.querySelectorAll('[data-admin-tab].disabled, .m-list-item.disabled').forEach((el) => {
+      el.onclick = () => toast('该功能暂未开放', 'info');
+    });
+    app.querySelectorAll('[data-admin-tab]:not(.disabled):not(.m-list-item)').forEach((el) => {
+      el.onclick = () => { state.activeTab = el.dataset.adminTab; render(); };
+    });
+    app.querySelectorAll('.m-list-item[data-admin-tab]:not(.disabled)').forEach((el) => {
+      el.onclick = () => {
+        state.activeTab = el.dataset.adminTab;
+        state.mobileView = 'panel';
+        render();
+      };
+    });
 
     // 打开创建用户对话框
     const addBtn = document.getElementById('add-user-btn');
     if (addBtn) addBtn.onclick = () => { state.dialogOpen = true; state.formError = ''; render(); };
     const mAdd = document.getElementById('m-add');
     if (mAdd) mAdd.onclick = () => { state.dialogOpen = true; state.formError = ''; render(); };
-
-    // 未开放的功能项
-    app.querySelectorAll('[data-admin-tab]:not(.active)').forEach((el) => {
-      el.onclick = () => toast('该功能第一阶段未开放', 'info');
-    });
 
     // 封禁 / 解封（按钮阻止冒泡，避免触发整行的编辑）
     app.querySelectorAll('[data-action="toggle-ban"]').forEach((el) => {
@@ -449,6 +669,14 @@
       };
     });
 
+    // 解散群聊
+    app.querySelectorAll('[data-action="dissolve-group"]').forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        dissolveGroup(Number(el.dataset.id), el.dataset.name);
+      };
+    });
+
     // 点击用户行 → 打开编辑对话框
     app.querySelectorAll('#user-tbody tr[data-user-id]').forEach((tr) => {
       tr.onclick = () => {
@@ -458,20 +686,39 @@
     });
 
     // 用户搜索（前端过滤，与 demo 行为一致）
-    const userSearch = document.getElementById('user-search');
-    if (userSearch) {
-      userSearch.addEventListener('input', debounce(() => {
-        const kw = userSearch.value.toLowerCase();
-        let count = 0;
-        app.querySelectorAll('#user-tbody tr[data-row]').forEach((tr) => {
-          const visible = tr.textContent.toLowerCase().includes(kw);
-          tr.style.display = visible ? '' : 'none';
-          if (visible) count++;
-        });
-        const el = document.getElementById('user-count');
-        if (el) el.textContent = '共 ' + count + ' 个用户';
-      }, 120));
+    bindTableSearch('user-search', '#user-tbody tr[data-row]', 'user-count', '个用户');
+    // 群搜索
+    bindTableSearch('group-search', '#group-tbody tr[data-grow]', 'group-count', '个群聊');
+
+    // ---- 系统设置 ----
+    const nameInput = document.getElementById('site-name-input');
+    if (nameInput) {
+      nameInput.addEventListener('input', () => { state.settingsForm.site_name = nameInput.value; });
     }
+    const saveBtn = document.getElementById('settings-save');
+    if (saveBtn) saveBtn.onclick = saveSettings;
+
+    const logoBtn = document.getElementById('logo-upload-btn');
+    const logoFile = document.getElementById('logo-file');
+    if (logoBtn && logoFile) {
+      logoBtn.onclick = () => logoFile.click();
+      logoFile.addEventListener('change', () => {
+        if (logoFile.files && logoFile.files[0]) uploadBrand('logo', logoFile.files[0]);
+      });
+    }
+    const logoClear = document.getElementById('logo-clear-btn');
+    if (logoClear) logoClear.onclick = () => { state.settingsForm.site_logo = ''; render(); };
+
+    const iconBtn = document.getElementById('icon-upload-btn');
+    const iconFile = document.getElementById('icon-file');
+    if (iconBtn && iconFile) {
+      iconBtn.onclick = () => iconFile.click();
+      iconFile.addEventListener('change', () => {
+        if (iconFile.files && iconFile.files[0]) uploadBrand('icon', iconFile.files[0]);
+      });
+    }
+    const iconClear = document.getElementById('icon-clear-btn');
+    if (iconClear) iconClear.onclick = () => { state.settingsForm.site_icon = ''; render(); };
 
     // ---- 创建用户对话框 ----
     const backdrop = document.getElementById('dialog-backdrop');
@@ -512,6 +759,23 @@
       document.getElementById('edit-cancel').onclick = () => { state.editOpen = false; state.editUser = null; render(); };
       document.getElementById('edit-submit').onclick = saveEdit;
     }
+  }
+
+  /** 表格搜索：输入过滤行并更新计数 */
+  function bindTableSearch(inputId, rowSelector, countId, unit) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    input.addEventListener('input', debounce(() => {
+      const kw = input.value.toLowerCase();
+      let count = 0;
+      app.querySelectorAll(rowSelector).forEach((tr) => {
+        const visible = tr.textContent.toLowerCase().includes(kw);
+        tr.style.display = visible ? '' : 'none';
+        if (visible) count++;
+      });
+      const el = document.getElementById(countId);
+      if (el) el.textContent = '共 ' + count + ' ' + unit;
+    }, 120));
   }
 
   async function init() {

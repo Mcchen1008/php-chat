@@ -26,16 +26,22 @@ Auth::boot();
 $method = $_SERVER['REQUEST_METHOD'];
 $route  = trim((string)($_GET['route'] ?? ''), '/');
 
-// 解析 JSON 请求体（POST/PUT/DELETE）
+// 解析请求体（POST/PUT/DELETE）：JSON 为主；multipart/form-data（文件上传）走 $_POST/$_FILES
 $in = [];
+$contentType = (string)($_SERVER['CONTENT_TYPE'] ?? '');
+$isMultipart = str_contains($contentType, 'multipart/form-data');
 if (in_array($method, ['POST', 'PUT', 'DELETE'], true)) {
-    $raw = file_get_contents('php://input');
-    if (is_string($raw) && $raw !== '') {
-        $decoded = json_decode($raw, true);
-        if (!is_array($decoded)) {
-            Response::fail(400, 40000, '请求体必须是合法的 JSON');
+    if ($isMultipart) {
+        $in = $_POST;   // 文件上传：字段在 $_POST，文件在 $_FILES
+    } else {
+        $raw = file_get_contents('php://input');
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                Response::fail(400, 40000, '请求体必须是合法的 JSON');
+            }
+            $in = $decoded;
         }
-        $in = $decoded;
     }
 }
 
@@ -144,8 +150,25 @@ try {
 
     // ==================== 会话与消息 ====================
     if ($route === 'conversations' && $method === 'GET') {
-        $me = Auth::requireUser();
-        Response::ok(['list' => MessageRepository::conversations((int)$me['id'])]);
+        $me   = Auth::requireUser();
+        $meId = (int)$me['id'];
+        // v1.2：会话列表 = 单聊（好友） + 群聊，统一带 type 字段，前端按 last_time 混排
+        $convs = MessageRepository::conversations($meId);
+        foreach ($convs as &$c) {
+            $c['type'] = 'friend';
+        }
+        unset($c);
+        $groups = GroupRepository::conversations($meId);
+        foreach ($groups as &$g) {
+            $g['type']     = 'group';
+            $g['userid']   = '';                 // 群会话无登录ID，置空保持字段一致
+            $g['username'] = $g['name'];         // 前端统一取 username 展示群名
+        }
+        unset($g);
+        $all = array_merge($convs, $groups);
+        // 按 last_time 降序（空时间排在末尾）；字符串比较安全（DATETIME 格式固定）
+        usort($all, fn($a, $b) => strcmp((string)($b['last_time'] ?? ''), (string)($a['last_time'] ?? '')));
+        Response::ok(['list' => $all]);
     }
 
     if ($route === 'messages' && $method === 'GET') {
@@ -326,6 +349,300 @@ try {
     if ($route === 'admin/stats' && $method === 'GET') {
         Auth::requireAdmin();
         Response::ok(['stats' => UserRepository::counts()]);
+    }
+
+    // ==================== 系统设置（公开读取） ====================
+    // 站点名称/Logo/浏览器图标：无需登录（登录页也要展示品牌）
+    if ($route === 'settings/public' && $method === 'GET') {
+        Response::ok(['settings' => SettingRepository::all()]);
+    }
+
+    // ==================== 图片上传（品牌/群头像） ====================
+    // multipart/form-data：file=图片文件，type=logo|icon|group（Logo / 浏览器图标 / 群头像）
+    if ($route === 'upload/branding' && $method === 'POST') {
+        // logo/icon 属于站点品牌，仅管理员；group 头像放开给登录用户，
+        // 是否真为群主由后续 PUT groups/{id} 的接口层角色校验把关
+        if ((string)($_POST['type'] ?? 'logo') === 'group') {
+            Auth::requireUser();
+        } else {
+            Auth::requireAdmin();
+        }
+        $type = (string)($_POST['type'] ?? 'logo');
+        if (!in_array($type, ['logo', 'icon', 'group'], true)) {
+            throw AppException::validation('type 仅支持 logo / icon / group');
+        }
+        if (!isset($_FILES['file']) || !is_array($_FILES['file'])) {
+            throw AppException::validation('缺少上传文件 file');
+        }
+        $f = $_FILES['file'];
+        if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            throw AppException::validation('文件上传失败（错误码 ' . (int)$f['error'] . '）');
+        }
+        if ((int)$f['size'] > 2 * 1024 * 1024) {
+            throw AppException::validation('图片不能超过 2MB');
+        }
+        $ext = strtolower(pathinfo((string)$f['name'], PATHINFO_EXTENSION));
+        // 白名单校验扩展名 + getimagesize 校验真实内容（SVG 纯文本单独放行）
+        $allow = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'ico'];
+        if (!in_array($ext, $allow, true)) {
+            throw AppException::validation('仅支持 jpg / png / gif / webp / svg / ico 图片');
+        }
+        if ($ext !== 'svg') {
+            $info = @getimagesize((string)$f['tmp_name']);
+            if ($info === false) {
+                throw AppException::validation('文件内容不是有效图片');
+            }
+        }
+
+        $dir = Config::baseDir() . '/uploads/branding';
+        if (!is_dir($dir) && !mkdir($dir, 0775, true)) {
+            throw AppException::server('无法创建上传目录，请检查站点目录写权限');
+        }
+        $name = $type . '-' . date('YmdHis') . '-' . bin2hex(random_bytes(4)) . '.' . $ext;
+        if (!move_uploaded_file((string)$f['tmp_name'], $dir . '/' . $name)) {
+            throw AppException::server('保存上传文件失败，请检查目录写权限');
+        }
+        Response::ok(['url' => 'uploads/branding/' . $name], '上传成功');
+    }
+
+    // ==================== 群聊 ====================
+    if ($route === 'groups' && $method === 'GET') {
+        $me = Auth::requireUser();
+        Response::ok(['list' => GroupRepository::conversations((int)$me['id'])]);
+    }
+
+    // 创建群聊：{name, member_ids[]}；创建者自动成为群主
+    if ($route === 'groups' && $method === 'POST') {
+        $me = Auth::requireUser();
+        $name = Validator::str($in, 'name', 1, 64, '群名称');
+        $memberIds = isset($in['member_ids']) && is_array($in['member_ids'])
+            ? array_map('intval', $in['member_ids']) : [];
+        // 校验成员真实存在且未封禁（群主无需包含在 member_ids，自动加入）
+        $memberIds = GroupRepository::filterValidUserIds($memberIds);
+        $group = GroupRepository::create((int)$me['id'], $name, $memberIds);
+        Response::ok(['group' => $group], '群聊创建成功');
+    }
+
+    // 群详情（信息 + 成员列表）：仅群成员可看
+    if (preg_match('#^groups/(\d+)$#', $route, $m) && $method === 'GET') {
+        $me = Auth::requireUser();
+        $groupId = (int)$m[1];
+        $group = GroupRepository::findById($groupId);
+        if ($group === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        if (!GroupRepository::isMember($groupId, (int)$me['id'])) {
+            throw AppException::forbidden('仅群成员可以查看群信息');
+        }
+        Response::ok([
+            'group'   => $group,
+            'members' => GroupRepository::membersOf($groupId),
+            'role'    => GroupRepository::roleOf($groupId, (int)$me['id']),
+        ]);
+    }
+
+    // 修改群设置（群名称 / 群头像）：仅群主
+    if (preg_match('#^groups/(\d+)$#', $route, $m) && $method === 'PUT') {
+        $me = Auth::requireUser();
+        $groupId = (int)$m[1];
+        if (GroupRepository::findById($groupId) === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        if (GroupRepository::roleOf($groupId, (int)$me['id']) !== 'owner') {
+            throw AppException::forbidden('仅群主可以修改群设置');
+        }
+        $changed = 0;
+        if (isset($in['name']) && trim((string)$in['name']) !== '') {
+            $name = Validator::str($in, 'name', 1, 64, '群名称');
+            GroupRepository::rename($groupId, $name);
+            $changed++;
+        }
+        if (array_key_exists('avatar', $in)) {
+            $avatar = trim((string)$in['avatar']);
+            if (mb_strlen($avatar) > 255) {
+                throw AppException::validation('头像地址过长');
+            }
+            GroupRepository::setAvatar($groupId, $avatar);   // 空串 = 恢复默认群图标
+            $changed++;
+        }
+        if ($changed === 0) {
+            throw AppException::validation('没有需要修改的字段');
+        }
+        Response::ok(['group' => GroupRepository::findById($groupId)], '群设置已保存');
+    }
+
+    // 解散群聊：仅群主（CASCADE 清理成员与消息）
+    if (preg_match('#^groups/(\d+)$#', $route, $m) && $method === 'DELETE') {
+        $me = Auth::requireUser();
+        $groupId = (int)$m[1];
+        if (GroupRepository::findById($groupId) === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        if (GroupRepository::roleOf($groupId, (int)$me['id']) !== 'owner') {
+            throw AppException::forbidden('仅群主可以解散群聊');
+        }
+        GroupRepository::dissolve($groupId);
+        Response::ok(null, '群聊已解散');
+    }
+
+    // 添加群成员：仅群主；用户需存在且未封禁
+    if (preg_match('#^groups/(\d+)/members$#', $route, $m) && $method === 'POST') {
+        $me = Auth::requireUser();
+        $groupId = (int)$m[1];
+        if (GroupRepository::findById($groupId) === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        if (GroupRepository::roleOf($groupId, (int)$me['id']) !== 'owner') {
+            throw AppException::forbidden('仅群主可以添加成员');
+        }
+        $ids = isset($in['user_ids']) && is_array($in['user_ids'])
+            ? array_map('intval', $in['user_ids']) : [];
+        if ($ids === []) {
+            throw AppException::validation('请选择要添加的用户');
+        }
+        $valid = GroupRepository::filterValidUserIds($ids);
+        if ($valid === []) {
+            throw AppException::validation('所选用户不存在或已被封禁');
+        }
+        $added = GroupRepository::addMembers($groupId, $valid);
+        Response::ok([
+            'added'   => $added,
+            'members' => GroupRepository::membersOf($groupId),
+        ], $added > 0 ? '已添加 ' . $added . ' 名成员' : '所选成员已在群内');
+    }
+
+    // 移除群成员：仅群主；群主本人不可被移除
+    if (preg_match('#^groups/(\d+)/members/(\d+)$#', $route, $m) && $method === 'DELETE') {
+        $me = Auth::requireUser();
+        $groupId = (int)$m[1];
+        $userId  = (int)$m[2];
+        if (GroupRepository::findById($groupId) === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        if (GroupRepository::roleOf($groupId, (int)$me['id']) !== 'owner') {
+            throw AppException::forbidden('仅群主可以移除成员');
+        }
+        if ($userId === (int)$me['id']) {
+            throw AppException::validation('不能移除自己（群主可解散群聊）');
+        }
+        $removed = GroupRepository::removeMember($groupId, $userId);
+        Response::ok(
+            ['members' => GroupRepository::membersOf($groupId)],
+            $removed ? '已移除该成员' : '该用户不在群内'
+        );
+    }
+
+    // 退出群聊：仅普通成员（群主需先解散）
+    if (preg_match('#^groups/(\d+)/leave$#', $route, $m) && $method === 'POST') {
+        $me = Auth::requireUser();
+        $groupId = (int)$m[1];
+        if (GroupRepository::findById($groupId) === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        if (GroupRepository::roleOf($groupId, (int)$me['id']) === 'owner') {
+            throw AppException::validation('群主不能退出群聊，如需离开请先解散群聊');
+        }
+        $left = GroupRepository::leave($groupId, (int)$me['id']);
+        Response::ok(null, $left ? '已退出群聊' : '你不在该群内');
+    }
+
+    // ==================== 群消息 ====================
+    if ($route === 'group_messages' && $method === 'GET') {
+        $me      = Auth::requireUser();
+        $meId    = (int)$me['id'];
+        $groupId = q('group_id');
+        if ($groupId === null || $groupId < 1) {
+            throw AppException::param('缺少 group_id 参数');
+        }
+        $limit = min(max(q('limit', 50) ?? 50, 1), 200);
+        // 仅群成员可读；群不存在（或已解散）时 FK 保证无成员记录，isMember 一并拦截
+        if (!GroupRepository::isMember($groupId, $meId)) {
+            throw AppException::forbidden('仅群成员可以查看群消息');
+        }
+        $afterId = q('after_id');
+        if ($afterId !== null && $afterId >= 0) {
+            $messages = GroupMessageRepository::afterId($groupId, $afterId, $limit);
+            $latest   = $messages !== [] ? (int)end($messages)['id'] : $afterId;
+        } else {
+            $messages = GroupMessageRepository::recent($groupId, $limit);
+            $latest   = $messages !== [] ? (int)end($messages)['id'] : 0;
+        }
+        Response::ok(['messages' => $messages, 'latest_id' => $latest]);
+    }
+
+    if ($route === 'group_messages' && $method === 'POST') {
+        $me      = Auth::requireUser();
+        $meId    = (int)$me['id'];
+        $groupId = Validator::int($in, 'group_id', '群ID');
+        $content = Validator::content($in);
+        if (!GroupRepository::isMember($groupId, $meId)) {
+            throw AppException::forbidden('仅群成员可以在群内发言');
+        }
+        // client_msg_id：客户端幂等 ID（MQ/重发扩展点），可选
+        $clientMsgId = isset($in['client_msg_id']) && $in['client_msg_id'] !== ''
+            ? substr((string)$in['client_msg_id'], 0, 64)
+            : null;
+        $msg = GroupMessageRepository::create($groupId, $meId, $content, $clientMsgId);
+        Response::ok(['message' => $msg]);
+    }
+
+    if ($route === 'group_messages/read' && $method === 'POST') {
+        $me      = Auth::requireUser();
+        $groupId = Validator::int($in, 'group_id', '群ID');
+        if (!GroupRepository::isMember($groupId, (int)$me['id'])) {
+            throw AppException::forbidden('仅群成员可以标记已读');
+        }
+        GroupRepository::markRead($groupId, (int)$me['id']);
+        Response::ok(null, '已标记已读');
+    }
+
+    // ==================== 管理员 · 系统设置 ====================
+    if ($route === 'admin/settings' && $method === 'GET') {
+        Auth::requireAdmin();
+        Response::ok(['settings' => SettingRepository::all()]);
+    }
+
+    if ($route === 'admin/settings' && $method === 'PUT') {
+        Auth::requireAdmin();
+        $values = [];
+        if (array_key_exists('site_name', $in)) {
+            $name = trim((string)$in['site_name']);
+            if ($name === '' || mb_strlen($name) > 30) {
+                throw AppException::validation('站点名称需在 1 - 30 字符之间');
+            }
+            $values['site_name'] = $name;
+        }
+        foreach (['site_logo', 'site_icon'] as $key) {
+            if (array_key_exists($key, $in)) {
+                $v = trim((string)$in[$key]);
+                if (mb_strlen($v) > 255) {
+                    throw AppException::validation('图片地址过长');
+                }
+                $values[$key] = $v;   // 空串 = 恢复默认（文字名称 / 默认图标）
+            }
+        }
+        if ($values === []) {
+            throw AppException::validation('没有需要保存的设置');
+        }
+        SettingRepository::save($values);
+        Response::ok(['settings' => SettingRepository::all()], '设置已保存，刷新页面生效');
+    }
+
+    // ==================== 管理员 · 群聊管理 ====================
+    if ($route === 'admin/groups' && $method === 'GET') {
+        Auth::requireAdmin();
+        $q = trim((string)($_GET['q'] ?? ''));
+        Response::ok(['list' => GroupRepository::listAll($q)]);
+    }
+
+    if (preg_match('#^admin/groups/(\d+)$#', $route, $m) && $method === 'DELETE') {
+        Auth::requireAdmin();
+        $groupId = (int)$m[1];
+        if (GroupRepository::findById($groupId) === null) {
+            throw AppException::notFound('群聊不存在或已解散');
+        }
+        GroupRepository::dissolve($groupId);
+        Response::ok(null, '群聊已解散');
     }
 
     // ==================== 兜底 ====================

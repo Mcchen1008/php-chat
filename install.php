@@ -5,7 +5,8 @@
  * 流程（前端 assets/js/install.js 分步渲染，与主站同一套 Material You 写法）：
  *   1. 欢迎/环境检查（PHP 版本、PDO MySQL 扩展、目录可写）
  *   2. 配置数据库（主机/端口/库名/用户名/密码，测试连接成功才能继续，可自动建库）
- *   3. 自动建表（users / friend_requests / friendships / messages）+ 写入 config.php
+ *   3. 自动建表（users / friend_requests / friendships / messages / settings / groups /
+ *      group_members / group_messages 共 8 张）+ 写入 config.php
  *   4. 设置管理员（用户ID/用户名/邮箱/密码）
  *   5. 完成 → 生成 install.lock；此后再次访问本页只显示“已安装”
  *
@@ -159,7 +160,8 @@ if ($action !== '') {
                     $pdo->exec("USE `{$db['database']}`");
                     $steps[] = ['name' => '连接数据库', 'ok' => true];
 
-                    // 2) 执行建表 SQL（schema.sql：users / friend_requests / friendships / messages）
+                    // 2) 执行建表 SQL（schema.sql：users / friend_requests / friendships / messages
+                    //    / settings / groups / group_members / group_messages）
                     $sqlFile = (string)file_get_contents(__DIR__ . '/sql/schema.sql');
                     // 去掉注释行，按分号拆分语句
                     $clean = preg_replace('/^\s*--.*$/m', '', $sqlFile) ?? '';
@@ -171,14 +173,17 @@ if ($action !== '') {
                         $pdo->exec($stmt);
                     }
 
-                    // 校验四张表都已存在
-                    $required = ['users', 'friend_requests', 'friendships', 'messages'];
+                    // 校验八张表都已存在
+                    $required = [
+                        'users', 'friend_requests', 'friendships', 'messages',
+                        'settings', 'groups', 'group_members', 'group_messages',
+                    ];
                     $rows = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
                     $missing = array_diff($required, $rows);
                     if ($missing !== []) {
                         throw AppException::server('建表后仍缺少数据表：' . implode(', ', $missing));
                     }
-                    $steps[] = ['name' => '创建数据表（users / friend_requests / friendships / messages）', 'ok' => true];
+                    $steps[] = ['name' => '创建数据表（用户 / 好友 / 消息 / 设置 / 群聊共 8 张）', 'ok' => true];
 
                     // 3) 写入 config.php（凭据由 var_export 生成，字符串自动转义）
                     $config = [

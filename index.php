@@ -33,19 +33,24 @@ if (!in_array($page, ['login', 'app', 'friends', 'admin'], true)) {
     $page = 'app';
 }
 
-$chatId = 0;
+$chatParam = '';
 if (isset($_GET['chat'])) {
-    // index.php?chat={用户ID}：主界面 + 直接打开指定会话
-    $chatId = max(0, filter_var($_GET['chat'], FILTER_VALIDATE_INT) ?: 0);
+    // index.php?chat={用户ID} 或 ?chat=group-{群ID}：主界面 + 直接打开指定会话
+    $chatParam = trim((string)$_GET['chat']);
     $page = 'app';
 }
 
-$siteName = 'IM Chat';
+// ---------- 站点品牌设置（系统设置表：site_name / site_logo / site_icon） ----------
+// 数据库异常时回退默认值，不影响页面跳转逻辑
+$site = ['site_name' => 'IM Chat', 'site_logo' => '', 'site_icon' => ''];
 try {
-    $siteName = (string)Config::get('app.name', 'IM Chat');
+    if (Install::isInstalled()) {
+        $site = SettingRepository::all();
+    }
 } catch (Throwable $e) {
-    // 配置异常不影响跳转逻辑
+    // 设置读取失败按默认值展示
 }
+$siteName = (string)$site['site_name'];
 
 // ---------- 登录态与访问控制 ----------
 $user = Auth::user();   // 未登录 / 已删除 / 已封禁 → null
@@ -78,7 +83,9 @@ if ($page === 'admin' && $user['role'] !== 'admin') {
 // ---------- 输出页面外壳 ----------
 $boot = [
     'page' => $page,
-    'chat' => $chatId,
+    'chat' => $chatParam,
     'site' => $siteName,
+    'site_logo' => (string)($site['site_logo'] ?? ''),
+    'site_icon' => (string)($site['site_icon'] ?? ''),
 ];
 require __DIR__ . '/views/' . $page . '.php';

@@ -13,9 +13,9 @@ declare(strict_types=1);
  */
 final class MessageRepository
 {
-    /** 消息公共字段（JOIN 发送者登录ID与展示名，气泡展示用） */
+    /** 消息公共字段（JOIN 发送者登录ID/展示名/头像，气泡头像展示用） */
     private const FIELDS =
-        'm.id, m.sender_id, m.receiver_id, m.content, m.is_read, m.status, m.client_msg_id, m.created_at, u.userid AS sender_userid, u.username AS sender_name';
+        'm.id, m.sender_id, m.receiver_id, m.content, m.is_read, m.status, m.client_msg_id, m.created_at, u.userid AS sender_userid, u.username AS sender_name, u.avatar AS sender_avatar';
 
     /**
      * 写入消息（返回完整消息行）。

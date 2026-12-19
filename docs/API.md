@@ -1,11 +1,14 @@
 # IM Chat 接口文档
 
+> v1.2 变更：新增群聊（groups / group_messages / 群设置 / 群成员管理）、系统设置（站点名称 / Logo / 浏览器图标）、
+> 图片上传接口（upload/branding）、会话列表合并群聊（type 字段）、消息增加 sender_avatar（气泡头像）；
+> 管理后台新增群聊管理与系统设置接口。存量部署升级见文末「升级迁移」。
+>
 > v1.1 变更：用户ID（userid，登录名，全局唯一不可重复）与用户名（username，公开展示名，可重复）分离。
 > 登录凭据 = userid 或邮箱；展示名不参与登录；管理后台新增编辑用户接口（PUT admin/users/{id}）。
-> v1.0 升级见文末「升级迁移」或直接运行 `php tools/migrate_v1_1.php`。
 
 - 统一入口：`api.php?route=<资源路径>`
-- 请求体：JSON（POST/PUT/DELETE）；查询参数跟在 URL 后
+- 请求体：JSON（POST/PUT/DELETE）；查询参数跟在 URL 后；文件上传用 `multipart/form-data`（upload/branding）
 - 认证：Cookie Session（登录后浏览器自动携带；前端 `fetch` 使用 `credentials: 'same-origin'`）
 - 响应结构：
 
@@ -126,8 +129,19 @@ curl -X POST 'http://localhost:8080/api.php?route=auth/login' \
 ### 4.1 会话列表
 
 - **路径**：`GET api.php?route=conversations`
-- **返回**：`data.list[]`：`id（好友ID）/ userid / username / avatar / last_content / last_time / unread`
-- 说明：按最后消息时间倒序；好友被封禁时不出现在列表中
+- **返回**：`data.list[]`（单聊 + 群聊混排，按最后消息时间倒序）：
+
+| 字段 | 单聊（type=friend） | 群聊（type=group） |
+| --- | --- | --- |
+| id | 好友用户ID | 群ID |
+| type | `friend` | `group` |
+| username | 好友展示名 | 群名称 |
+| userid | 好友登录ID | 空串 |
+| avatar | 好友头像（空 = 默认头像） | 群头像（空 = 默认群图标） |
+| member_count | 无 | 群成员数 |
+| last_content / last_time / unread | 同左 | 同左 |
+
+- 说明：好友被封禁时单聊不出现；`unread` 单聊按 is_read 统计、群聊按成员 `last_read_id` 游标统计（发送者自己的消息自动计为已读）
 
 ### 4.2 拉取消息
 
@@ -140,7 +154,7 @@ curl -X POST 'http://localhost:8080/api.php?route=auth/login' \
 | after_id | 可选，增量拉取：只返回 id > after_id 的消息（刷新按钮/推送兜底用） |
 | limit | 可选，默认 50，最大 200 |
 
-- **返回**：`data.messages[]`（升序）：`id / sender_id / receiver_id / content / is_read / status / client_msg_id / created_at / sender_name`；`data.latest_id`（游标，下次增量拉取直接使用）
+- **返回**：`data.messages[]`（升序）：`id / sender_id / receiver_id / content / is_read / status / client_msg_id / created_at / sender_name / sender_avatar`；`data.latest_id`（游标，下次增量拉取直接使用）
 - **状态码**：409/40930 非好友
 - **示例**：
 
@@ -170,6 +184,68 @@ GET api.php?route=messages&peer_id=2&after_id=100
 - **路径**：`POST api.php?route=messages/read`
 - **参数**：`peer_id`（int）
 - **返回**：`data.updated`（置为已读的条数）；已读状态存储于 `messages.is_read`（扩展点）
+
+---
+
+## 4A. 群聊（v1.2）
+
+### 4A.1 我的群列表
+
+- **路径**：`GET api.php?route=groups`
+- **返回**：`data.list[]`：`id（群ID）/ name / avatar / owner_id / last_content / last_time / unread / member_count`（会话列表已合并此数据，一般无需单独调用）
+
+### 4A.2 创建群聊
+
+- **路径**：`POST api.php?route=groups`
+- **参数**：`name`（1-64 字符）、`member_ids[]`（可选，初始成员用户ID数组；创建者自动成为群主）
+- **返回**：`data.group`（群信息）；成员需存在且未封禁，不存在/封禁者自动忽略，重复自动去重
+- **状态码**：400/40010 群名不合法
+
+### 4A.3 群详情（信息 + 成员 + 我的角色）
+
+- **路径**：`GET api.php?route=groups/{id}`
+- **权限**：仅群成员
+- **返回**：`data.group`（含 owner_name）、`data.members[]`（id / userid / username / avatar / role / joined_at）、`data.role`（owner / member）
+- **状态码**：404 群不存在或已解散；403/40300 非成员
+
+### 4A.4 修改群设置（群主）
+
+- **路径**：`PUT api.php?route=groups/{id}`
+- **权限**：仅群主
+- **参数**（至少一项）：`name`（1-64 字符）、`avatar`（图片 URL；空串 = 恢复默认群图标）
+- **状态码**：403/40300 非群主；400/40010 空编辑体 / 校验失败
+
+### 4A.5 解散群聊（群主）
+
+- **路径**：`DELETE api.php?route=groups/{id}`
+- **权限**：仅群主；CASCADE 同时删除成员与群消息
+
+### 4A.6 添加群成员（群主）
+
+- **路径**：`POST api.php?route=groups/{id}/members`
+- **参数**：`user_ids[]`（用户ID数组，非空）
+- **返回**：`data.added`（实际新增数）、`data.members[]`（最新成员列表）；已在群内的自动跳过
+- **状态码**：403/40300 非群主；400/40010 未选择用户 / 所选用户不存在或被封禁
+
+### 4A.7 移除群成员（群主）
+
+- **路径**：`DELETE api.php?route=groups/{id}/members/{userId}`
+- **权限**：仅群主；不能移除自己（群主用解散）
+- **返回**：`data.members[]`（最新成员列表）
+
+### 4A.8 退出群聊（普通成员）
+
+- **路径**：`POST api.php?route=groups/{id}/leave`
+- **限制**：群主不能退出（400/40010，需先解散）
+
+### 4A.9 群消息
+
+- **拉取**：`GET api.php?route=group_messages&group_id={群ID}[&after_id={id}][&limit={n}]`
+- **发送**：`POST api.php?route=group_messages`，参数 `group_id` / `content`（1-2000 字符）/ `client_msg_id`（可选幂等 ID）
+- **已读**：`POST api.php?route=group_messages/read`，参数 `group_id`；将成员 `last_read_id` 游标推进到群内最大消息ID
+- **返回消息字段**：`id / group_id / sender_id / content / status / client_msg_id / created_at / sender_userid / sender_name / sender_avatar`（群聊气泡显示发送者名字与头像）
+- **权限**：仅群成员可读/发/标已读（403/40300）
+- **扩展点**：与单聊一致 —— 自增 id 游标、status 投递状态机、client_msg_id 幂等（见 docs/QUEUE-EXTENSION.md）
 
 ---
 
@@ -231,6 +307,35 @@ GET api.php?route=messages&peer_id=2&after_id=100
 - **路径**：`GET api.php?route=admin/stats`
 - **返回**：`data.stats` = `{ total, active, banned, admins }`
 
+### 5.7 系统设置（v1.2）
+
+- **读取**：`GET api.php?route=admin/settings` → `data.settings` = `{ site_name, site_logo, site_icon }`
+- **保存**：`PUT api.php?route=admin/settings`
+- **参数**（至少一项）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| site_name | string | 站点名称，1-30 字符；展示在登录页、侧栏与浏览器标题 |
+| site_logo | string | Logo 图片 URL（upload/branding 返回）；空串 = 只显示文字名称 |
+| site_icon | string | 浏览器图标（favicon）URL；空串 = 使用默认图标 |
+
+- **公开读取**：`GET api.php?route=settings/public`（无需登录，登录页也要展示品牌）
+- **状态码**：400/40010 站点名称不合法 / 空编辑体
+
+### 5.8 群聊管理（v1.2）
+
+- **列表**：`GET api.php?route=admin/groups[&q=<关键字>]`，返回 `data.list[]`：`id / name / avatar / owner_id / owner_name / owner_userid / member_count / message_count / created_at`
+- **解散**：`DELETE api.php?route=admin/groups/{id}`（CASCADE 删除成员与群消息）
+
+### 5.9 图片上传（v1.2）
+
+- **路径**：`POST api.php?route=upload/branding`（`multipart/form-data`）
+- **字段**：`file`（图片文件，≤2MB）、`type`（`logo` / `icon` / `group`）
+- **权限**：logo / icon 需管理员；group 放开给登录用户（是否群主由 PUT groups/{id} 校验）
+- **校验**：扩展名白名单（jpg / jpeg / png / gif / webp / svg / ico）+ `getimagesize` 内容校验（svg 除外）
+- **返回**：`data.url`（相对路径，如 `uploads/branding/logo-20260101120000-ab12cd34.png`），保存至站点 `uploads/branding/` 目录
+- **状态码**：400 文件缺失/超限/格式不支持/内容非图片
+
 ---
 
 ## 6. 业务码表
@@ -263,8 +368,14 @@ GET api.php?route=messages&peer_id=2&after_id=100
 - 前端渲染所有后端字符串前经 `esc()` HTML 转义，防存储型 XSS
 - 每次请求实时查库校验 `is_banned` 与角色，封禁/降权立即生效
 
-## 8. 升级迁移（v1.0 → v1.1：userid 与 username 分离）
+## 8. 升级迁移
 
-- 全新安装：直接执行 `sql/schema.sql`（安装向导自动完成）
+### v1.1 → v1.2（群聊 + 系统设置）
+
+- 全新安装：直接执行 `sql/schema.sql`（安装向导自动完成，共 8 张表）
+- 已安装 v1.1：手动导入 `sql/migrate-v1.2-groups-settings.sql`（幂等，全部 CREATE TABLE IF NOT EXISTS），新增 settings / groups / group_members / group_messages 四张表
+
+### v1.0 → v1.1（userid 与 username 分离）
+
 - 已安装 v1.0：运行 `php tools/migrate_v1_1.php`（幂等，可重复执行），或手动导入 `sql/migrate-v1.1-userid.sql`
 - 迁移内容：users 表新增 `userid` 列，老用户 userid 回填为原 username（登录方式不变），username 转为展示名（去唯一键，可重复），userid 加唯一键

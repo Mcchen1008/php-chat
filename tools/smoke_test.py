@@ -25,8 +25,8 @@ import http.cookiejar
 
 BASE = os.environ.get('BASE', 'http://127.0.0.1:8080')
 DB = {
-    'host': '127.0.0.1', 'port': 3306, 'database': 'phpchat',
-    'username': 'phpchat', 'password': 'Phpchat#2026', 'create_db': True,
+    'host': '127.0.0.1', 'port': 3306, 'database': 'imchat',
+    'username': 'imchat', 'password': 'imchat_pass', 'create_db': True,
 }
 ADMIN = {'userid': 'admin', 'username': '管理员', 'email': 'admin@imchat.local', 'password': 'admin123'}
 ALICE = {'userid': 'alice', 'username': '爱丽丝', 'email': 'alice@imchat.local', 'password': 'alice123'}
@@ -60,6 +60,28 @@ class Client:
         resp = self.opener.open(r, timeout=15)
         text = resp.read().decode('utf-8')
         return text if raw else json.loads(text)
+
+    def upload(self, route, filename, content, fields=None):
+        """multipart 文件上传（multipart/form-data 手工构造）"""
+        boundary = '----SmokeTestBoundary' + os.urandom(8).hex()
+        parts = []
+        for k, v in (fields or {}).items():
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+            )
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f'Content-Type: application/octet-stream\r\n\r\n'.encode() + content + b'\r\n'
+        )
+        parts.append(f'--{boundary}--\r\n'.encode())
+        payload = b''.join(parts)
+        r = urllib.request.Request(
+            BASE + '/api.php?route=' + urllib.parse.quote(route),
+            data=payload, method='POST'
+        )
+        r.add_header('Content-Type', f'multipart/form-data; boundary={boundary}')
+        resp = self.opener.open(r, timeout=15)
+        return json.loads(resp.read().decode('utf-8'))
 
     def api(self, route, method='GET', body=None, query=None):
         qs = urllib.parse.urlencode(dict(query or {}, route=route))
@@ -299,6 +321,133 @@ def main():
     rows = body['data']['list'] if body.get('code') == 0 else []
     out(len(rows) == 1 and rows[0]['username'] == '爱丽丝' and rows[0]['userid'] == 'bobby',
         '编辑后按新登录ID可搜到且字段正确', str(rows)[:80])
+
+    # ---------- 8. 群聊（v1.2） ----------
+    print('\n---- v1.2 群聊 ----')
+    body = c_alice.api('groups', 'POST', {'name': '测试群', 'member_ids': [bob_id]})
+    group_id = body['data']['group']['id'] if body.get('code') == 0 else None
+    out(body.get('code') == 0 and body['data']['group']['owner_id'] == alice_id,
+        'alice 创建群聊（自动成为群主）', body.get('message', ''))
+    expect('群名过短应 400', lambda: c_alice.api('groups', 'POST', {'name': ''}),
+           want_status=400, want_code=40010)
+    body = c_alice.api(f'groups/{group_id}')
+    members = body['data']['members'] if body.get('code') == 0 else []
+    out(body.get('code') == 0 and len(members) == 2 and body['data']['role'] == 'owner',
+        '群详情：2 名成员，alice 为群主', str([m['userid'] for m in members]))
+    body = c_bob.api(f'groups/{group_id}')
+    out(body.get('code') == 0 and body['data']['role'] == 'member', 'bob 查看群详情（成员身份）', '')
+    expect('非成员（admin）查看群详情应 403', lambda: c_admin.api(f'groups/{group_id}'),
+           want_status=403, want_code=40300)
+
+    body = c_alice.api('group_messages', 'POST', {'group_id': group_id, 'content': '欢迎加入测试群'})
+    gmsg1 = body['data']['message']['id'] if body.get('code') == 0 else 0
+    out(body.get('code') == 0 and body['data']['message']['sender_avatar'] is not None,
+        'alice 发送群消息（带 sender_avatar 字段）', f'msg_id={gmsg1}')
+    body = c_bob.api('conversations')
+    convs = body['data']['list'] if body.get('code') == 0 else []
+    gconv = [c for c in convs if c.get('type') == 'group' and str(c['id']) == str(group_id)]
+    out(bool(gconv) and int(gconv[0]['unread']) == 1 and gconv[0]['username'] == '测试群',
+        'bob 会话列表含群聊（type=group，未读 1）', str(gconv)[:100])
+    body = c_bob.api('group_messages', 'POST', {'group_id': group_id, 'content': '大家好'})
+    out(body.get('code') == 0, 'bob 发送群消息', '')
+    body = c_alice.api('group_messages', query={'group_id': group_id})
+    out(body.get('code') == 0 and len(body['data']['messages']) == 2, 'alice 拉取群消息历史',
+        f"count={len(body.get('data', {}).get('messages', []))}")
+    body = c_alice.api('group_messages', query={'group_id': group_id, 'after_id': gmsg1})
+    out(body.get('code') == 0 and len(body['data']['messages']) == 1, '群消息增量拉取（after_id）', '')
+    body = c_bob.api('conversations')
+    convs = body['data']['list'] if body.get('code') == 0 else []
+    gconv = [c for c in convs if c.get('type') == 'group' and str(c['id']) == str(group_id)]
+    out(bool(gconv) and int(gconv[0]['unread']) == 0,
+        '发送者自身的群消息自动已读（未读 0）', str(gconv)[:100])
+    body = c_bob.api('group_messages/read', 'POST', {'group_id': group_id})
+    out(body.get('code') == 0, 'bob 标记群消息已读（last_read_id 游标）', '')
+    body = c_bob.api('conversations')
+    convs = body['data']['list'] if body.get('code') == 0 else []
+    gconv = [c for c in convs if c.get('type') == 'group' and str(c['id']) == str(group_id)]
+    out(bool(gconv) and int(gconv[0]['unread']) == 0, '已读后群未读清零', '')
+    expect('非成员发群消息应 403（admin 不在群内）',
+           lambda: c_admin.api('group_messages', 'POST', {'group_id': group_id, 'content': 'x'}),
+           want_status=403, want_code=40300)
+
+    # 群设置（仅群主）
+    expect('非群主改名应 403', lambda: c_bob.api(f'groups/{group_id}', 'PUT', {'name': 'bob 的群'}),
+           want_status=403, want_code=40300)
+    body = c_alice.api(f'groups/{group_id}', 'PUT', {'name': '新群名'})
+    out(body.get('code') == 0 and body['data']['group']['name'] == '新群名', '群主修改群名称', '')
+
+    # 群成员管理
+    expect('非群主添加成员应 403', lambda: c_bob.api(f'groups/{group_id}/members', 'POST', {'user_ids': [admin_id]}),
+           want_status=403, want_code=40300)
+    body = c_alice.api(f'groups/{group_id}/members', 'POST', {'user_ids': [admin_id, admin_id]})
+    out(body.get('code') == 0 and body['data']['added'] == 1, '群主添加成员（重复自动去重）',
+        f"added={body.get('data', {}).get('added')}")
+    body = c_admin.api(f'groups/{group_id}/leave', 'POST')
+    out(body.get('code') == 0, '成员退出群聊', '')
+    expect('群主不能退出（应 400）', lambda: c_alice.api(f'groups/{group_id}/leave', 'POST'),
+           want_status=400, want_code=40010)
+    body = c_alice.api(f'groups/{group_id}/members/{bob_id}', 'DELETE')
+    out(body.get('code') == 0, '群主移除成员 bob', '')
+    expect('被移除后 bob 拉群消息应 403', lambda: c_bob.api('group_messages', query={'group_id': group_id}),
+           want_status=403, want_code=40300)
+
+    # 群头像（普通群主可上传，上传接口 type=group 对登录用户开放）
+    png = bytes.fromhex(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
+        '0000000d4944415478da63f8ffff3f030005fe02fea72d49f10000000049454e44ae426082'
+    )
+    body = c_alice.upload('upload/branding', 'g.png', png, {'type': 'group'})
+    gavatar = body['data']['url'] if body.get('code') == 0 else ''
+    out(body.get('code') == 0 and gavatar.startswith('uploads/'), '普通用户上传群头像', gavatar)
+    body = c_alice.api(f'groups/{group_id}', 'PUT', {'avatar': gavatar})
+    out(body.get('code') == 0 and body['data']['group']['avatar'] == gavatar, '群主设置群头像', '')
+
+    # 管理员群聊管理
+    body = c_admin.api('admin/groups')
+    rows = body['data']['list'] if body.get('code') == 0 else []
+    out(body.get('code') == 0 and any(str(r['id']) == str(group_id) for r in rows),
+        '管理后台群聊列表包含测试群', str(len(rows)))
+    body = c_admin.api(f'admin/groups/{group_id}', 'DELETE')
+    out(body.get('code') == 0, '管理员解散群聊', '')
+    expect('解散后群消息不可读应 403', lambda: c_alice.api('group_messages', query={'group_id': group_id}),
+           want_status=403, want_code=40300)
+
+    # ---------- 9. 系统设置（v1.2） ----------
+    print('\n---- v1.2 系统设置 ----')
+    body = c_anon.api('settings/public')
+    out(body.get('code') == 0 and body['data']['settings']['site_name'] != '',
+        '公开读取站点设置（无需登录）', str(body.get('data', {}).get('settings', ''))[:60])
+    expect('非管理员读 admin/settings 应 403', lambda: c_alice.api('admin/settings'),
+           want_status=403, want_code=40300)
+    body = c_admin.api('admin/settings', 'PUT', {'site_name': '我的IM'})
+    out(body.get('code') == 0 and body['data']['settings']['site_name'] == '我的IM',
+        '管理员修改站点名称', '')
+    body = c_admin.upload('upload/branding', 'logo.png', png, {'type': 'logo'})
+    logo_url = body['data']['url'] if body.get('code') == 0 else ''
+    out(body.get('code') == 0 and logo_url.startswith('uploads/'), '管理员上传站点 Logo', logo_url)
+    expect('非图片内容被拦截（getimagesize 校验）',
+           lambda: c_admin.upload('upload/branding', 'icon.ico', b'not-an-image', {'type': 'icon'}),
+           want_status=400)
+    expect('非管理员上传站点 Logo 应被拒绝',
+           lambda: c_alice.upload('upload/branding', 'logo.png', png, {'type': 'logo'}),
+           want_status=403)
+    body = c_admin.api('admin/settings', 'PUT', {'site_logo': logo_url})
+    out(body.get('code') == 0 and body['data']['settings']['site_logo'] == logo_url,
+        '管理员设置站点 Logo', '')
+    expect('空站点名称应 400',
+           lambda: c_admin.api('admin/settings', 'PUT', {'site_name': ''}),
+           want_status=400)
+    body = c_anon.api('settings/public')
+    s = body['data']['settings'] if body.get('code') == 0 else {}
+    out(s.get('site_name') == '我的IM' and s.get('site_logo') == logo_url,
+        '设置保存后公开接口实时生效', str(s)[:80])
+
+    # ---------- 10. 气泡头像数据（v1.2：单聊消息带 sender_avatar） ----------
+    print('\n---- v1.2 气泡头像字段 ----')
+    body = c_alice.api('messages', query={'peer_id': bob_id})
+    msgs = body['data']['messages'] if body.get('code') == 0 else []
+    has_avatar = bool(msgs) and all('sender_avatar' in m and 'sender_name' in m for m in msgs)
+    out(has_avatar, '单聊消息包含 sender_avatar/sender_name（气泡头像数据）', f"count={len(msgs)}")
 
     # ---------- 汇总 ----------
     print(f'\n==== 结果：{PASS} 通过 / {FAIL} 失败 ====')

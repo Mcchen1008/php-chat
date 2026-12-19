@@ -24,3 +24,6 @@ require_once __DIR__ . '/Messaging/PublisherFactory.php';
 require_once __DIR__ . '/UserRepository.php';
 require_once __DIR__ . '/FriendRepository.php';
 require_once __DIR__ . '/MessageRepository.php';
+require_once __DIR__ . '/SettingRepository.php';
+require_once __DIR__ . '/GroupRepository.php';
+require_once __DIR__ . '/GroupMessageRepository.php';

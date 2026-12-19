@@ -26,16 +26,31 @@ const API_ROUTES = {
   friendRequest:  'friends/requests',
   friendAccept: (id) => `friends/requests/${id}/accept`,
   friendReject: (id) => `friends/requests/${id}/reject`,
-  // 会话与消息
+  // 会话与消息（单聊）
   conversations: 'conversations',
   messages:      'messages',
   messagesRead:  'messages/read',
+  // 群聊（v1.2）
+  groups:           'groups',
+  group:            (id) => `groups/${id}`,
+  groupMembers:     (id) => `groups/${id}/members`,
+  groupMember:      (id, uid) => `groups/${id}/members/${uid}`,
+  groupLeave:       (id) => `groups/${id}/leave`,
+  groupMessages:    'group_messages',
+  groupMessagesRead:'group_messages/read',
+  // 系统设置（公开品牌信息）
+  settingsPublic: 'settings/public',
+  // 品牌/群头像上传（multipart，需管理员或群主身份由后端校验）
+  uploadBranding: 'upload/branding',
   // 管理后台
-  adminUsers:  'admin/users',
-  adminUser:   (id) => `admin/users/${id}`,   // PUT：编辑用户（登录ID/展示名/邮箱/密码/角色）
-  adminStats:  'admin/stats',
-  adminBan:    (id) => `admin/users/${id}/ban`,
-  adminUnban:  (id) => `admin/users/${id}/unban`,
+  adminUsers:   'admin/users',
+  adminUser:    (id) => `admin/users/${id}`,   // PUT：编辑用户（登录ID/展示名/邮箱/密码/角色）
+  adminStats:   'admin/stats',
+  adminBan:     (id) => `admin/users/${id}/ban`,
+  adminUnban:   (id) => `admin/users/${id}/unban`,
+  adminSettings:'admin/settings',              // GET/PUT：站点名称、Logo、浏览器图标
+  adminGroups:  'admin/groups',
+  adminGroup:   (id) => `admin/groups/${id}`,  // DELETE：解散群聊
 };
 
 // 页面跳转入口（index.php 路由分发，见 index.php 头部注释）
@@ -44,7 +59,8 @@ const PAGE_URL = {
   login:   'index.php?page=login',
   friends: 'index.php?page=friends',
   admin:   'index.php?page=admin',
-  chat:    (peerId) => 'index.php?chat=' + peerId,
+  // id 可为好友用户ID（数字）或群ID（"group-N"），由 index.php 原样透传、app.js 解析
+  chat:    (id) => 'index.php?chat=' + id,
 };
 
 // ============ 2. 统一请求封装 ============
@@ -71,6 +87,33 @@ async function api(route, opts = {}) {
   try { json = await resp.json(); } catch (e) { /* 非 JSON 响应 */ }
   if (!resp.ok || !json || json.code !== 0) {
     const err = new Error((json && json.message) || ('请求失败（HTTP ' + resp.status + '）'));
+    err.status = resp.status;
+    err.code = json ? json.code : -1;
+    throw err;
+  }
+  return json.data;
+}
+
+/**
+ * multipart 文件上传（品牌 Logo / 浏览器图标 / 群头像）。
+ * @param {string} route  资源路径
+ * @param {File} file     待上传文件
+ * @param {object} extra  附加表单字段（如 {type:'logo'}）
+ * @returns {Promise<object>} 响应中的 data 字段
+ */
+async function apiUpload(route, file, extra = {}) {
+  const fd = new FormData();
+  fd.append('file', file);
+  Object.entries(extra).forEach(([k, v]) => fd.append(k, v));
+  const resp = await fetch(API_BASE + '?route=' + encodeURIComponent(route), {
+    method: 'POST',
+    body: fd,
+    credentials: 'same-origin',
+  });
+  let json = null;
+  try { json = await resp.json(); } catch (e) { /* 非 JSON 响应 */ }
+  if (!resp.ok || !json || json.code !== 0) {
+    const err = new Error((json && json.message) || ('上传失败（HTTP ' + resp.status + '）'));
     err.status = resp.status;
     err.code = json ? json.code : -1;
     throw err;
@@ -136,6 +179,14 @@ const ICONS = {
   block: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z"/>',
   mail: '<path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/>',
   rocket: '<path d="M9.19 6.35c-2.04 2.29-3.44 5.58-3.57 5.89L2 10.69l4.05-4.05c.47-.47 1.73-.33 2.4-.01l.74.72zm5.64 8.46c.31-.13 3.6-1.53 5.89-3.57l.71.74c.33.67.46 1.93-.01 2.4l-4.05 4.05-1.54-3.62zM12.03 3.4c1.71 0 4.5.93 6.44 2.88 3.22 3.22 3.07 7.32 2.82 8.28l-3.28 3.28c-.96.25-5.06.4-8.28-2.82-1.95-1.94-2.88-4.73-2.88-6.44 0-.72.09-1.29.23-1.72C4.92 5.06 3.14 5.85 2 7.14L.58 5.72C2.36 3.55 5.9 2.87 8.02 3.05c1.13-.44 2.6-.65 4.01.35zm-1.72 9.53c.78.78 2.05.78 2.83 0s.78-2.05 0-2.83-2.05-.78-2.83 0-.78 2.05 0 2.83zm-2.83 4.24l-.71.71-2.83-2.83.71-.71 2.83 2.83z"/>',
+  /* v1.2 新增图标 */
+  more: '<path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>',
+  group_add: '<path d="M8 10H5V7H3v3H0v2h3v3h2v-3h3v-2zm10 1c1.66 0 2.99-1.34 2.99-3S19.66 5 18 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S11.66 5 10 5C8.34 5 7 6.34 7 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>',
+  delete: '<path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>',
+  upload: '<path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/>',
+  web: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>',
+  exit_to_app: '<path d="M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.58zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/>',
+  crown: '<path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11zm14 3c0 .55-.45 1-1 1H6c-.55 0-1-.45-1-1v-1h14z"/>',
 };
 /** 生成内联 SVG 图标 */
 function icon(name, size) {
@@ -158,6 +209,15 @@ function esc(s) {
 const DEFAULT_AVATAR = 'assets/img/avatar-default.svg';
 function avatarUrl(user) {
   return (user && user.avatar) ? user.avatar : DEFAULT_AVATAR;
+}
+
+/** 会话头像：群会话无自定义头像时渲染 Material 图标块（区别于好友的默认头像） */
+function convAvatarHtml(c, cls) {
+  const cl = cls || 'avatar';
+  if (c.type === 'group' && !c.avatar) {
+    return `<div class="${cl} group-avatar" title="群聊">${icon('group', 24)}</div>`;
+  }
+  return `<div class="${cl}"><img src="${esc(avatarUrl(c))}" alt="${esc(c.username || '')}" onerror="this.src='${DEFAULT_AVATAR}'"></div>`;
 }
 
 /** 时间格式化：今天显示 HH:MM，昨天显示 昨天 HH:MM，其余显示 MM-DD */

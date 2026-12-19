@@ -27,7 +27,8 @@
 其他表：
 
 - `friend_requests.updated_at ON UPDATE CURRENT_TIMESTAMP`：请求状态变化可被增量同步任务感知（审计/同步扩展点）。
-- 若未来引入群聊/多端设备，可平行新增 `mq_outbox`、`user_devices` 等表，现有表不受影响。
+- **v1.2 群聊沿用同一套扩展点**：`group_messages` 表与 `messages` 完全对齐 —— 自增 id 游标（`group_messages?after_id=` 增量拉取）、`status` outbox 状态机、`client_msg_id` 唯一幂等键、毫秒精度时间；`PublisherFactory` 发布器对单聊与群消息同样生效（群消息行含 `group_id`，消费端可按群扇出）。群已读使用 `group_members.last_read_id` 游标（每人一个整数），未来推送已读事件只需广播该游标变化。
+- 若未来引入多端设备，可平行新增 `mq_outbox`、`user_devices` 等表，现有表不受影响。
 
 ## 三、后端接口层预留的扩展点
 
