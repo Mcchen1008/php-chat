@@ -1,0 +1,15 @@
+# 安装向导生成的敏感/运行时文件，不入库
+config.php
+install.lock
+
+# 运行日志与临时文件
+*.log
+*.pid
+*.tmp
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,67 @@
+-- =============================================================
+-- IM Chat 建表脚本（安装向导会自动执行，也可手动导入）
+-- 引擎 InnoDB，字符集 utf8mb4；时间字段统一按会话时区 +08:00 写入
+-- 扩展点说明见 docs/QUEUE-EXTENSION.md
+-- =============================================================
+
+-- 用户表
+CREATE TABLE IF NOT EXISTS users (
+  id            INT UNSIGNED     NOT NULL AUTO_INCREMENT COMMENT '用户ID（自增，可作为拉取游标）',
+  username      VARCHAR(50)      NOT NULL COMMENT '用户名（登录凭据之一，唯一）',
+  email         VARCHAR(120)     NOT NULL COMMENT '邮箱（登录凭据之一，唯一）',
+  password_hash VARCHAR(255)     NOT NULL COMMENT '密码哈希（password_hash 生成，password_verify 校验）',
+  role          ENUM('admin','user') NOT NULL DEFAULT 'user' COMMENT '角色：admin 管理员 / user 普通用户',
+  is_banned     TINYINT(1)       NOT NULL DEFAULT 0 COMMENT '是否封禁：0 正常 / 1 封禁（登录、发言、好友操作均在接口层校验）',
+  avatar        VARCHAR(255)     NOT NULL DEFAULT '' COMMENT '头像URL（第一阶段预留，空串表示统一默认头像）',
+  created_at    DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '注册时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_users_username (username),
+  UNIQUE KEY uk_users_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
+
+-- 好友请求表
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id           INT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '请求ID',
+  from_user_id INT UNSIGNED NOT NULL COMMENT '发起方用户ID',
+  to_user_id   INT UNSIGNED NOT NULL COMMENT '接收方用户ID',
+  status       ENUM('pending','accepted','rejected') NOT NULL DEFAULT 'pending' COMMENT '状态：待处理/已接受/已拒绝',
+  created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发起时间',
+  updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '状态更新时间（扩展点：审计与增量同步）',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_request_pair (from_user_id, to_user_id) COMMENT '同一方向仅一条请求记录，重新邀请时复用此行',
+  KEY idx_request_to (to_user_id, status) COMMENT '查询“别人发给我的邀请”',
+  KEY idx_request_from (from_user_id, status) COMMENT '查询“我发出的邀请”',
+  CONSTRAINT fk_request_from FOREIGN KEY (from_user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_request_to   FOREIGN KEY (to_user_id)   REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='好友请求表';
+
+-- 好友关系表（双向两行：A 与 B 成为好友时插入 (A,B) 与 (B,A) 两行）
+CREATE TABLE IF NOT EXISTS friendships (
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '关系ID',
+  user_id    INT UNSIGNED NOT NULL COMMENT '归属用户ID',
+  friend_id  INT UNSIGNED NOT NULL COMMENT '好友用户ID',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '成为好友的时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_friendship_pair (user_id, friend_id) COMMENT '防重复添加',
+  KEY idx_friendship_friend (friend_id) COMMENT '支持反向校验“是否好友”',
+  CONSTRAINT fk_friendship_user   FOREIGN KEY (user_id)   REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_friendship_friend FOREIGN KEY (friend_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='好友关系表';
+
+-- 单聊消息表
+CREATE TABLE IF NOT EXISTS messages (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '消息ID（自增，增量拉取游标：?after_id=N）',
+  sender_id     INT UNSIGNED    NOT NULL COMMENT '发送者用户ID',
+  receiver_id   INT UNSIGNED    NOT NULL COMMENT '接收者用户ID',
+  content       TEXT            NOT NULL COMMENT '消息内容（纯文本，前端统一转义渲染）',
+  is_read       TINYINT(1)      NOT NULL DEFAULT 0 COMMENT '已读状态：0 未读 / 1 已读（已读回执扩展点）',
+  status        TINYINT         NOT NULL DEFAULT 0 COMMENT '投递状态（扩展点）：0 正常 / 1 待推送 / 2 已推送，供消息队列 outbox 使用',
+  client_msg_id VARCHAR(64)     DEFAULT NULL COMMENT '客户端幂等ID（扩展点：断线重发、MQ 生产端去重）',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '发送时间（毫秒精度）',
+  PRIMARY KEY (id),
+  KEY idx_msg_pair (sender_id, receiver_id, id) COMMENT '会话消息按 id 范围查询',
+  KEY idx_msg_receiver_read (receiver_id, is_read) COMMENT '未读数统计',
+  UNIQUE KEY uk_msg_client (client_msg_id) COMMENT '幂等去重',
+  CONSTRAINT fk_msg_sender   FOREIGN KEY (sender_id)   REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_msg_receiver FOREIGN KEY (receiver_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='单聊消息表';
