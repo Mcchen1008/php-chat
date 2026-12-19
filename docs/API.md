@@ -1,381 +1,108 @@
-# IM Chat 接口文档
+# PHP Chat API 接口文档
 
-> v1.2 变更：新增群聊（groups / group_messages / 群设置 / 群成员管理）、系统设置（站点名称 / Logo / 浏览器图标）、
-> 图片上传接口（upload/branding）、会话列表合并群聊（type 字段）、消息增加 sender_avatar（气泡头像）；
-> 管理后台新增群聊管理与系统设置接口。存量部署升级见文末「升级迁移」。
->
-> v1.1 变更：用户ID（userid，登录名，全局唯一不可重复）与用户名（username，公开展示名，可重复）分离。
-> 登录凭据 = userid 或邮箱；展示名不参与登录；管理后台新增编辑用户接口（PUT admin/users/{id}）。
+所有接口返回 JSON，UTF-8 编码。登录态基于 PHP Session（Cookie `PHPCHATSESS`）。
 
-- 统一入口：`api.php?route=<资源路径>`
-- 请求体：JSON（POST/PUT/DELETE）；查询参数跟在 URL 后；文件上传用 `multipart/form-data`（upload/branding）
-- 认证：Cookie Session（登录后浏览器自动携带；前端 `fetch` 使用 `credentials: 'same-origin'`）
-- 响应结构：
+- 伪静态开启时：`/api/{module}/{action}`
+- 伪静态关闭时：`/index.php?api={module}/{action}`（两种形式始终同时可用）
+
+## 统一响应格式
 
 ```json
-{"code": 0, "message": "ok", "data": { ... }}
+// 成功
+{ "ok": 1, ...业务数据 }
+// 失败
+{ "ok": 0, "msg": "错误描述", "code": "可选错误码" }
 ```
 
-- `code = 0` 表示成功；非 0 为业务码（见文末错误码表），HTTP 状态码同步反映结果类别。
-
-## 状态码约定
-
-| HTTP | 含义 |
-| --- | --- |
-| 200 | 成功 |
-| 400 | 参数不合法（含校验失败） |
-| 401 | 未登录 / 登录已过期 / 用户名或密码错误 |
-| 403 | 无权限（非管理员访问管理接口）/ 账号被封禁 / 对方被封禁 |
-| 404 | 资源不存在（接口、用户、请求） |
-| 409 | 冲突（重复用户名/邮箱、已是好友、重复邀请、非好友） |
-| 500 | 服务器内部错误 |
-| 503 | 系统尚未安装 |
+状态码：`200` 成功；`400` 参数/业务错误；`401` 未登录；`403` 无权限或**账号被封禁**（`code: "banned"`，前端收到后立即退出登录）；`404` 资源不存在；`500` 服务器错误。
 
 ---
 
-## 1. 认证
+## auth — 认证
 
-### 1.1 登录
-
-- **路径**：`POST api.php?route=auth/login`
-- **参数**：
-
-| 字段 | 类型 | 必填 | 说明 |
+| 动作 | 方法 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| login | string | 是 | 用户ID（userid，登录名）或邮箱（任一匹配；展示名 username 不参与登录） |
-| password | string | 是 | 密码明文（HTTPS 部署时建议加密传输） |
+| `/api/auth/register` | POST | `userid`(3-30位唯一登录名) `username`(展示名可重复) `email` `password`(≥6位) | `id` |
+| `/api/auth/login` | POST | `account`(userid 或邮箱) `password` | `user`{id,userid,username,email,role,avatar,bio}；被封禁返回 403 `code:"banned"` |
+| `/api/auth/logout` | POST | - | - |
+| `/api/auth/me` | GET | - | `user`（未登录为 `null`） |
 
-- **返回**：`data.user` = 用户公开信息（id / userid / username / email / role / is_banned / avatar / created_at）
-- **状态码**：200 成功；400 参数缺失；401/40110 用户ID或密码错误；403/40310 账号被封禁
-- **示例**：
+## users — 用户
 
-```bash
-curl -X POST 'http://localhost:8080/api.php?route=auth/login' \
-  -H 'Content-Type: application/json' \
-  -d '{"login":"admin","password":"admin123"}'
-```
-
-### 1.2 当前用户
-
-- **路径**：`GET api.php?route=auth/me`
-- **返回**：`data.user`
-- **状态码**：200；401/40100 未登录；403/40310 已封禁（前端据此跳登录页并提示）
-
-### 1.3 退出登录
-
-- **路径**：`POST api.php?route=auth/logout`
-- **返回**：`data = null`，message “已退出登录”
-
----
-
-## 2. 用户搜索（添加好友入口）
-
-### 2.1 按用户ID / 用户名 / 邮箱搜索
-
-- **路径**：`GET api.php?route=users/search&q=<关键字>`
-- **参数**：`q` 必填，1-64 字符；匹配 userid / username / email 任一（LIKE 模糊）；排除自己与封禁用户；最多 20 条
-- **返回**：`data.list[]`，每项含 `id / userid / username / email / avatar / relation`；`relation` 取值：
-
-| 值 | 含义 |
-| --- | --- |
-| none | 无关系，可发送邀请 |
-| pending_out | 我已向对方发出邀请（含 request_id） |
-| pending_in | 对方已邀请我（含 request_id，可直接接受） |
-| friends | 已是好友 |
-
----
-
-## 3. 好友系统
-
-### 3.1 我的好友列表
-
-- **路径**：`GET api.php?route=friends`
-- **返回**：`data.list[]`：`id / userid / username / email / avatar / is_banned / befriend_at`
-
-### 3.2 收到的邀请（新朋友）
-
-- **路径**：`GET api.php?route=friends/requests/incoming`
-- **返回**：`data.list[]`：`id（请求ID）/ user_id / userid / username / email / avatar / created_at`（仅 pending）
-
-### 3.3 我发出的邀请
-
-- **路径**：`GET api.php?route=friends/requests/outgoing`
-- **返回**：同 3.2，`user_id` 为目标用户
-
-### 3.4 发送好友邀请
-
-- **路径**：`POST api.php?route=friends/requests`
-- **参数**：`user_id`（int，目标用户）
-- **返回**：`data.status` = `pending`（已发送）或 `accepted`（对方已先邀请我，自动互认成为好友）；`data.request_id`
-- **状态码**：400 不能添加自己；404/40410 用户不存在；403/40320 对方被封禁；409/40910 已是好友；409/40920 已有待处理邀请
-
-### 3.5 接受邀请
-
-- **路径**：`POST api.php?route=friends/requests/{request_id}/accept`
-- **权限**：仅请求接收方
-- **返回**：`data.friend`（新好友的公开信息）
-- **状态码**：404/40400 请求不存在或已被处理
-
-### 3.6 拒绝邀请
-
-- **路径**：`POST api.php?route=friends/requests/{request_id}/reject`
-- **权限**：仅请求接收方
-- **状态码**：404/40400 请求不存在或已被处理；被拒绝后对方可重新发起（复用同一条请求记录置回 pending）
-
----
-
-## 4. 会话与消息
-
-### 4.1 会话列表
-
-- **路径**：`GET api.php?route=conversations`
-- **返回**：`data.list[]`（单聊 + 群聊混排，按最后消息时间倒序）：
-
-| 字段 | 单聊（type=friend） | 群聊（type=group） |
-| --- | --- | --- |
-| id | 好友用户ID | 群ID |
-| type | `friend` | `group` |
-| username | 好友展示名 | 群名称 |
-| userid | 好友登录ID | 空串 |
-| avatar | 好友头像（空 = 默认头像） | 群头像（空 = 默认群图标） |
-| member_count | 无 | 群成员数 |
-| last_content / last_time / unread | 同左 | 同左 |
-
-- 说明：好友被封禁时单聊不出现；`unread` 单聊按 is_read 统计、群聊按成员 `last_read_id` 游标统计（发送者自己的消息自动计为已读）
-
-### 4.2 拉取消息
-
-- **路径**：`GET api.php?route=messages&peer_id={好友ID}[&after_id={id}][&limit={n}]`
-- **参数**：
-
-| 参数 | 说明 |
-| --- | --- |
-| peer_id | 必填，对方用户 ID，必须是好友 |
-| after_id | 可选，增量拉取：只返回 id > after_id 的消息（刷新按钮/推送兜底用） |
-| limit | 可选，默认 50，最大 200 |
-
-- **返回**：`data.messages[]`（升序）：`id / sender_id / receiver_id / content / is_read / status / client_msg_id / created_at / sender_name / sender_avatar`；`data.latest_id`（游标，下次增量拉取直接使用）
-- **状态码**：409/40930 非好友
-- **示例**：
-
-```bash
-# 首次加载最近 50 条
-GET api.php?route=messages&peer_id=2
-# 增量拉取 id=100 之后的新消息
-GET api.php?route=messages&peer_id=2&after_id=100
-```
-
-### 4.3 发送消息
-
-- **路径**：`POST api.php?route=messages`
-- **参数**：
-
-| 字段 | 类型 | 必填 | 说明 |
+| 动作 | 方法 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| peer_id | int | 是 | 接收者（必须为好友） |
-| content | string | 是 | 1-2000 字符 |
-| client_msg_id | string | 否 | 客户端幂等 ID（≤64 字符）；断线重发/未来 MQ 生产端去重：重复提交返回同一条消息 |
+| `/api/users/search` | GET | `q` 按 userid/username/email 模糊搜索 | `items[]`{...,is_friend,pending_sent} |
+| `/api/users/get` | GET | `id` | `user` 基础信息 |
+| `/api/users/postcard` | GET | `id` | `user` 明信片数据（含 is_self/is_friend/pending_sent） |
+| `/api/users/profile` | POST | `username` `bio`(≤300字) `avatar` | 修改自己的明信片资料 |
 
-- **返回**：`data.message`：落库后的完整消息行（前端立即追加渲染，不依赖刷新）
-- **状态码**：400/40010 内容长度不合法；404/40410 用户不存在；403/40320 对方被封禁；409/40930 非好友
+## friends — 好友
 
-### 4.4 标记已读
-
-- **路径**：`POST api.php?route=messages/read`
-- **参数**：`peer_id`（int）
-- **返回**：`data.updated`（置为已读的条数）；已读状态存储于 `messages.is_read`（扩展点）
-
----
-
-## 4A. 群聊（v1.2）
-
-### 4A.1 我的群列表
-
-- **路径**：`GET api.php?route=groups`
-- **返回**：`data.list[]`：`id（群ID）/ name / avatar / owner_id / last_content / last_time / unread / member_count`（会话列表已合并此数据，一般无需单独调用）
-
-### 4A.2 创建群聊
-
-- **路径**：`POST api.php?route=groups`
-- **参数**：`name`（1-64 字符）、`member_ids[]`（可选，初始成员用户ID数组；创建者自动成为群主）
-- **返回**：`data.group`（群信息）；成员需存在且未封禁，不存在/封禁者自动忽略，重复自动去重
-- **状态码**：400/40010 群名不合法
-
-### 4A.3 群详情（信息 + 成员 + 我的角色）
-
-- **路径**：`GET api.php?route=groups/{id}`
-- **权限**：仅群成员
-- **返回**：`data.group`（含 owner_name）、`data.members[]`（id / userid / username / avatar / role / joined_at）、`data.role`（owner / member）
-- **状态码**：404 群不存在或已解散；403/40300 非成员
-
-### 4A.4 修改群设置（群主）
-
-- **路径**：`PUT api.php?route=groups/{id}`
-- **权限**：仅群主
-- **参数**（至少一项）：`name`（1-64 字符）、`avatar`（图片 URL；空串 = 恢复默认群图标）
-- **状态码**：403/40300 非群主；400/40010 空编辑体 / 校验失败
-
-### 4A.5 解散群聊（群主）
-
-- **路径**：`DELETE api.php?route=groups/{id}`
-- **权限**：仅群主；CASCADE 同时删除成员与群消息
-
-### 4A.6 添加群成员（群主）
-
-- **路径**：`POST api.php?route=groups/{id}/members`
-- **参数**：`user_ids[]`（用户ID数组，非空）
-- **返回**：`data.added`（实际新增数）、`data.members[]`（最新成员列表）；已在群内的自动跳过
-- **状态码**：403/40300 非群主；400/40010 未选择用户 / 所选用户不存在或被封禁
-
-### 4A.7 移除群成员（群主）
-
-- **路径**：`DELETE api.php?route=groups/{id}/members/{userId}`
-- **权限**：仅群主；不能移除自己（群主用解散）
-- **返回**：`data.members[]`（最新成员列表）
-
-### 4A.8 退出群聊（普通成员）
-
-- **路径**：`POST api.php?route=groups/{id}/leave`
-- **限制**：群主不能退出（400/40010，需先解散）
-
-### 4A.9 群消息
-
-- **拉取**：`GET api.php?route=group_messages&group_id={群ID}[&after_id={id}][&limit={n}]`
-- **发送**：`POST api.php?route=group_messages`，参数 `group_id` / `content`（1-2000 字符）/ `client_msg_id`（可选幂等 ID）
-- **已读**：`POST api.php?route=group_messages/read`，参数 `group_id`；将成员 `last_read_id` 游标推进到群内最大消息ID
-- **返回消息字段**：`id / group_id / sender_id / content / status / client_msg_id / created_at / sender_userid / sender_name / sender_avatar`（群聊气泡显示发送者名字与头像）
-- **权限**：仅群成员可读/发/标已读（403/40300）
-- **扩展点**：与单聊一致 —— 自增 id 游标、status 投递状态机、client_msg_id 幂等（见 docs/QUEUE-EXTENSION.md）
-
----
-
-## 5. 管理后台（仅 role=admin）
-
-所有 admin 接口先经过 `Auth::requireAdmin()`：未登录 401、非管理员 403/40300、封禁 403/40310。
-
-### 5.1 用户列表
-
-- **路径**：`GET api.php?route=admin/users[&q=<关键字>]`
-- **参数**：`q` 可选，按用户ID/用户名/邮箱模糊搜索
-- **返回**：`data.list[]`：`id / userid / username / email / role / is_banned / avatar / created_at`
-
-### 5.2 创建用户
-
-- **路径**：`POST api.php?route=admin/users`
-- **参数**：
-
-| 字段 | 类型 | 必填 | 说明 |
+| 动作 | 方法 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| userid | string | 是 | 用户ID（登录名），3-32 位，仅字母/数字/下划线且以字母或数字开头，全局唯一不可重复 |
-| username | string | 是 | 用户名（公开展示名），2-32 位，中文/字母/数字/下划线，可重复 |
-| email | string | 是 | 合法邮箱，唯一 |
-| password | string | 是 | 6-64 位，服务端 password_hash 后入库 |
-| role | string | 否 | `user`（默认）或 `admin` |
+| `/api/friends/list` | GET | - | `items[]` 含 `is_pinned/is_muted/is_blocked` |
+| `/api/friends/requests` | GET | - | `received[]` 收到的待处理邀请 + `sent[]` 我发出的邀请及状态 |
+| `/api/friends/request` | POST | `to_user_id` `message`(可选验证消息) | `request_id` |
+| `/api/friends/accept` | POST | `id` 邀请ID | 双向写入好友关系 |
+| `/api/friends/reject` | POST | `id` | - |
+| `/api/friends/settings` | POST | `friend_id` + 可选 `is_pinned/is_muted/is_blocked`(0/1) | 更新会话设置；**拉黑后对方无法再发来新消息** |
+| `/api/friends/remove` | POST | `friend_id` | 删除好友（双向） |
 
-- **状态码**：409/40900 用户ID或邮箱已存在；400/40010 校验失败
+## messages — 消息（单聊 + 群聊统一）
 
-### 5.3 编辑用户（点击用户修改）
+| 动作 | 方法 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| `/api/messages/list` | GET | `scope`(private/group) `peer_id` `after`(上次最大消息id，增量拉取) | `items[]`{id,scope,sender_id,sender_name,sender_avatar,receiver_id,group_id,content,mine,created_at} |
+| `/api/messages/send` | POST | `scope` `peer_id` `content`(≤2000字) | `message` 完整消息；拉黑/非好友/非群成员时拒绝 |
+| `/api/messages/read` | POST | `scope` `peer_id` | 标记已读（群聊推进 `last_read_id`），返回 `badges` |
+| `/api/messages/conversations` | GET | - | `items[]` 会话列表（置顶优先）：`{type,id,name,avatar,userid,is_pinned,is_muted,is_blocked,unread,last{content,created_at,mine,sender_name}}` + `badges` + `ver` |
+| `/api/messages/sync` | GET | 可选 `scope` `peer_id` `after` | **前端每 2 秒轮询**：`badges{unread_total,unread_all,requests}` + `ver`（会话指纹，变化时前端刷新会话列表）+ 打开会话时的增量 `messages[]` |
 
-- **路径**：`PUT api.php?route=admin/users/{id}`
-- **说明**：局部更新，传哪个字段改哪个；空体返回 400。用于管理后台点击用户行后的编辑对话框
-- **参数**（全部可选）：
+> **消息队列扩展点**：消息表自增 `id` + `after` 增量参数即增量拉取协议；接入 MQ/推送时只需把 `sync` 的轮询替换为长连接推送，数据结构无需变化。群聊未读基于 `group_members.last_read_id`。`is_deleted` 支持审核软删除。
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| userid | string | 改登录ID，唯一性校验（排除自身），修改后用新 userid 登录 |
-| username | string | 改展示名，可重复 |
-| email | string | 改邮箱，唯一性校验（排除自身） |
-| password | string | 重置密码（6-64 位）；留空/不传 = 不修改 |
-| role | string | `admin` / `user`；不能修改自己的角色（400/40010，防止唯一管理员自锁） |
+> **系统消息约定**：`content` 以 `sys:` 开头为系统提示（如「xx 加入了群聊」），前端渲染为居中灰条，审核页显示为 `[系统]`。
 
-- **返回**：`data.user`（更新后的用户公开信息）
-- **状态码**：404/40410 用户不存在；409/40900 用户ID或邮箱已被占用；400/40010 校验失败/空编辑体
+## groups — 群聊
 
-### 5.4 封禁用户
+| 动作 | 方法 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| `/api/groups/list` | GET | - | 我加入的群 `items[]`{id,name,avatar,description,role,member_count} |
+| `/api/groups/create` | POST | `name` `description` `avatar` | `id`（创建者为群主） |
+| `/api/groups/get` | GET | `id` | `group`{...,my_role} + `members[]`{id,userid,username,avatar,role}（需在群内） |
+| `/api/groups/postcard` | GET | `id` | 群明信片（公开）：name/avatar/description/owner_name/member_count/is_member |
+| `/api/groups/settings` | POST | `id` `name` `description` `avatar` | 群主/群管理员修改群设置 |
+| `/api/groups/member_settings` | POST | `id` `is_pinned` `is_muted` | 本人会话设置 |
+| `/api/groups/add_member` | POST | `id` `user_id` | 群主/群管理员邀请（自动发系统消息） |
+| `/api/groups/remove_member` | POST | `id` `user_id` | 群主/群管理员移出（不能移除群主） |
+| `/api/groups/role` | POST | `id` `user_id` `role`(admin/member) | 仅群主可设置成员身份 |
+| `/api/groups/leave` | POST | `id` | 退出群聊（群主不可退出） |
+| `/api/groups/join` | POST | `id` | 明信片页申请加入（直接进群 + 系统消息） |
 
-- **路径**：`POST api.php?route=admin/users/{id}/ban`
-- **限制**：不能封禁自己（400/40010）
-- **效果**：立即生效——存量会话在下次请求被拒（403/40310），无法登录、发言、加好友、发邀请
-- **返回**：`data.user`（更新后的用户）
+## admin — 管理员（需 role=admin）
 
-### 5.5 解封用户
+| 动作 | 方法 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| `/api/admin/users` | GET | `q`(可选搜索) | `items[]` 全部用户 |
+| `/api/admin/user_save` | POST | `id` `username` `email` `password`(留空不改) `role`(admin/user) `is_banned`(0/1) | 编辑用户；**封禁即时生效**（用户下次请求即被踢出）；不可封禁/降级自己 |
+| `/api/admin/messages` | GET | `scope`(all/private/group) `q` `page` | 消息审核分页列表 `items[]`{...,sender_name,target,is_deleted} + `total/pages` |
+| `/api/admin/message_delete` | POST | `id` | 软删除（用户端不再展示） |
+| `/api/admin/message_restore` | POST | `id` | 恢复 |
+| `/api/admin/settings` | GET/POST | POST: `site_name` `site_icon` `rewrite_enabled`(0/1) | 读取/保存系统设置 |
 
-- **路径**：`POST api.php?route=admin/users/{id}/unban`
+## upload — 上传
 
-### 5.6 用户统计
+| 动作 | 方法 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| `/api/upload` | POST (multipart) | `file`(≤2MB) `dir`(avatars/groups/site) | `url`（如 `/uploads/avatars/xxx.png`）；仅 png/jpg/jpeg/gif/webp，校验文件头，拒绝 SVG |
 
-- **路径**：`GET api.php?route=admin/stats`
-- **返回**：`data.stats` = `{ total, active, banned, admins }`
+## settings — 站点设置（公开）
 
-### 5.7 系统设置（v1.2）
-
-- **读取**：`GET api.php?route=admin/settings` → `data.settings` = `{ site_name, site_logo, site_icon }`
-- **保存**：`PUT api.php?route=admin/settings`
-- **参数**（至少一项）：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| site_name | string | 站点名称，1-30 字符；展示在登录页、侧栏与浏览器标题 |
-| site_logo | string | Logo 图片 URL（upload/branding 返回）；空串 = 只显示文字名称 |
-| site_icon | string | 浏览器图标（favicon）URL；空串 = 使用默认图标 |
-
-- **公开读取**：`GET api.php?route=settings/public`（无需登录，登录页也要展示品牌）
-- **状态码**：400/40010 站点名称不合法 / 空编辑体
-
-### 5.8 群聊管理（v1.2）
-
-- **列表**：`GET api.php?route=admin/groups[&q=<关键字>]`，返回 `data.list[]`：`id / name / avatar / owner_id / owner_name / owner_userid / member_count / message_count / created_at`
-- **解散**：`DELETE api.php?route=admin/groups/{id}`（CASCADE 删除成员与群消息）
-
-### 5.9 图片上传（v1.2）
-
-- **路径**：`POST api.php?route=upload/branding`（`multipart/form-data`）
-- **字段**：`file`（图片文件，≤2MB）、`type`（`logo` / `icon` / `group`）
-- **权限**：logo / icon 需管理员；group 放开给登录用户（是否群主由 PUT groups/{id} 校验）
-- **校验**：扩展名白名单（jpg / jpeg / png / gif / webp / svg / ico）+ `getimagesize` 内容校验（svg 除外）
-- **返回**：`data.url`（相对路径，如 `uploads/branding/logo-20260101120000-ab12cd34.png`），保存至站点 `uploads/branding/` 目录
-- **状态码**：400 文件缺失/超限/格式不支持/内容非图片
+`GET /api/site` 返回 `{site_name, site_icon, rewrite_enabled}`。同时页面渲染时已通过 `window.SITE` 注入，前端据 `rewrite` 生成 `/path` 或 `?p=path` 链接。
 
 ---
 
-## 6. 业务码表
+## 小红点角标逻辑
 
-| 业务码 | HTTP | 含义 |
-| --- | --- | --- |
-| 0 | 200 | 成功 |
-| 40000 | 400 | 参数不合法 / JSON 解析失败 |
-| 40010 | 400 | 字段校验失败（长度/格式） |
-| 40100 | 401 | 未登录或登录已过期 |
-| 40110 | 401 | 用户ID或密码错误 |
-| 40300 | 403 | 无权限（需管理员 / 已安装后访问安装接口） |
-| 40310 | 403 | 账号已被封禁 |
-| 40320 | 403 | 对方账号已被封禁 |
-| 40400 | 404 | 资源不存在（接口 / 请求记录） |
-| 40410 | 404 | 目标用户不存在 |
-| 40900 | 409 | 冲突（用户ID或邮箱已存在） |
-| 40910 | 409 | 已经是好友 |
-| 40920 | 409 | 已有待处理的好友邀请 |
-| 40930 | 409 | 非好友，禁止消息操作 |
-| 50000 | 500 | 服务器内部错误 |
-| 50010 | 500 | 安装流程中断（安装向导） |
-| 50300 | 503 | 系统尚未安装 |
-
-## 7. 安全说明
-
-- 所有 SQL 使用 PDO 预处理语句（`ATTR_EMULATE_PREPARES=false`），用户输入永不拼接
-- 密码使用 `password_hash`（bcrypt）存储，`password_verify` 校验
-- Session Cookie：`HttpOnly` + `SameSite=Lax`；登录成功 `session_regenerate_id(true)` 防会话固定
-- 前端渲染所有后端字符串前经 `esc()` HTML 转义，防存储型 XSS
-- 每次请求实时查库校验 `is_banned` 与角色，封禁/降权立即生效
-
-## 8. 升级迁移
-
-### v1.1 → v1.2（群聊 + 系统设置）
-
-- 全新安装：直接执行 `sql/schema.sql`（安装向导自动完成，共 8 张表）
-- 已安装 v1.1：手动导入 `sql/migrate-v1.2-groups-settings.sql`（幂等，全部 CREATE TABLE IF NOT EXISTS），新增 settings / groups / group_members / group_messages 四张表
-
-### v1.0 → v1.1（userid 与 username 分离）
-
-- 已安装 v1.0：运行 `php tools/migrate_v1_1.php`（幂等，可重复执行），或手动导入 `sql/migrate-v1.1-userid.sql`
-- 迁移内容：users 表新增 `userid` 列，老用户 userid 回填为原 username（登录方式不变），username 转为展示名（去唯一键，可重复），userid 加唯一键
+- **消息（💬）**：所有单聊未读（`is_read=0`）+ 群聊未读（`id > last_read_id`）之和；免打扰会话计入 `unread_all` 但不计入 `unread_total`。
+- **通讯录（👥）**：待处理的收到好友邀请数。
+- 每 2 秒由 `/api/messages/sync` 刷新；`ver` 会话指纹变化时自动重拉会话列表。

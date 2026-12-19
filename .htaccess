@@ -1,0 +1,6 @@
+# Apache 伪静态配置：将所有不存在的文件/目录请求交给 index.php
+# 需开启 mod_rewrite 并设置 AllowOverride All
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]

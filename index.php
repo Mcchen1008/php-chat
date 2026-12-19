@@ -1,91 +1,83 @@
 <?php
 /**
- * 页面统一入口（路由分发）。
+ * 前端控制器：API 分发 + SPA 页面外壳
  *
- * 页面路由（页面只输出 HTML 外壳，数据全部由 JS 调 API 渲染）：
- *   index.php                → 主界面（聊天）
- *   index.php?page=login     → 登录页
- *   index.php?page=friends   → 通讯录（好友系统：新朋友 / 邀请好友）
- *   index.php?page=admin     → 管理后台（仅管理员）
- *   index.php?chat={用户ID}  → 直接打开与某好友的会话
- *
- * 访问规则：
- *   未安装   → 跳转 install.php
- *   未登录   → 跳转登录页
- *   已封禁   → 注销会话，带提示回到登录页
- *   非管理员 → 不可访问 admin 页
+ * 伪静态（开启时）：
+ *   /api/{module}/{action}  → api/{module}.php
+ *   其余路径                → 渲染 SPA 外壳，由前端路由渲染视图
+ * 伪静态（关闭时）：
+ *   /index.php?api={module}/{action}
+ *   /index.php?p={path}
+ * 两种形式始终同时可用，「系统设置 → 开启伪静态」只决定前端生成哪一种链接
  */
+
 declare(strict_types=1);
+define('APP_BOOT', 1);
 
-require __DIR__ . '/src/bootstrap.php';
+require __DIR__ . '/includes/bootstrap.php';
 
-Auth::boot();
+$reqPath = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
 
-// ---------- 安装检查：未安装一律进入安装向导 ----------
-if (!Install::isInstalled()) {
-    header('Location: install.php');
-    exit;
+/* ---------------- API 分发 ---------------- */
+$apiRoute = null;
+if (isset($_GET['api'])) {
+    $apiRoute = trim((string)$_GET['api'], '/');
+} elseif (preg_match('#^/api/([A-Za-z0-9_/]+)$#', $reqPath, $m)) {
+    $apiRoute = trim($m[1], '/');
 }
 
-// ---------- 解析页面路由 ----------
-$page = strtolower((string)($_GET['page'] ?? 'app'));
-if (!in_array($page, ['login', 'app', 'friends', 'admin'], true)) {
-    $page = 'app';
-}
-
-$chatParam = '';
-if (isset($_GET['chat'])) {
-    // index.php?chat={用户ID} 或 ?chat=group-{群ID}：主界面 + 直接打开指定会话
-    $chatParam = trim((string)$_GET['chat']);
-    $page = 'app';
-}
-
-// ---------- 站点品牌设置（系统设置表：site_name / site_logo / site_icon） ----------
-// 数据库异常时回退默认值，不影响页面跳转逻辑
-$site = ['site_name' => 'IM Chat', 'site_logo' => '', 'site_icon' => ''];
-try {
-    if (Install::isInstalled()) {
-        $site = SettingRepository::all();
+if ($apiRoute !== null && $apiRoute !== '') {
+    $segments = explode('/', $apiRoute);
+    $module = preg_replace('/[^a-z_]/', '', strtolower($segments[0] ?? ''));
+    $ACT = preg_replace('/[^a-z_]/', '', strtolower($segments[1] ?? ''));
+    $file = __DIR__ . '/api/' . $module . '.php';
+    $allowed = ['auth', 'users', 'friends', 'messages', 'groups', 'admin', 'upload', 'site'];
+    if ($module === '' || !in_array($module, $allowed, true) || !is_file($file)) {
+        json_err('接口不存在', 404);
     }
-} catch (Throwable $e) {
-    // 设置读取失败按默认值展示
-}
-$siteName = (string)$site['site_name'];
-
-// ---------- 登录态与访问控制 ----------
-$user = Auth::user();   // 未登录 / 已删除 / 已封禁 → null
-
-if ($page === 'login') {
-    if ($user !== null) {
-        header('Location: index.php');   // 已登录无需再登录
-        exit;
+    try {
+        require $file;
+    } catch (PDOException $ex) {
+        json_err('数据库操作失败', 500);
     }
-    $banned = isset($_GET['banned']) && $_GET['banned'] === '1';
-    require __DIR__ . '/views/login.php';
-    exit;
+    json_err('接口未返回数据', 500);
 }
 
-if ($user === null) {
-    // 区分“未登录”与“已登录但被封禁”，后者带提示
-    $wasLoggedIn = Auth::id() !== null;
-    if ($wasLoggedIn) {
-        Auth::logout();   // 封禁后立即销毁会话
-    }
-    header('Location: index.php?page=login' . ($wasLoggedIn ? '&banned=1' : ''));
-    exit;
+/* ---------------- 页面外壳 ---------------- */
+// 当前路由路径（伪静态开启用路径，关闭用 ?p=），注入给前端路由
+if (isset($_GET['p'])) {
+    $routePath = '/' . trim((string)$_GET['p'], '/');
+} else {
+    $routePath = $reqPath === '' ? '/' : $reqPath;
 }
 
-if ($page === 'admin' && $user['role'] !== 'admin') {
-    header('Location: index.php?page=app');   // 管理员页面仅 admin 可访问
-    exit;
-}
-
-// ---------- 输出页面外壳 ----------
-$boot = [
-    'page' => $page,
-    'chat' => $chatParam,
-    'site' => $siteName,
-    'site_logo' => (string)($site['site_logo'] ?? ''),
-    'site_icon' => (string)($site['site_icon'] ?? ''),
-];
-require __DIR__ . '/views/' . $page . '.php';
+$siteName  = get_setting('site_name', 'PHP Chat');
+$siteIcon  = get_setting('site_icon', '');
+$icon      = $siteIcon !== '' ? $siteIcon : '/assets/img/logo.svg';
+$rewriteOn = get_setting('rewrite_enabled', '1') === '1';
+?><!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title><?= e($siteName) ?></title>
+<link rel="icon" href="<?= e($icon) ?>">
+<link rel="stylesheet" href="/assets/css/app.css">
+</head>
+<body>
+<div id="app"><div class="boot-loading">加载中…</div></div>
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<script>
+window.SITE = {
+  name: <?= json_encode($siteName, JSON_UNESCAPED_UNICODE) ?>,
+  icon: <?= json_encode($icon, JSON_UNESCAPED_UNICODE) ?>,
+  rewrite: <?= $rewriteOn ? 'true' : 'false' ?>,
+  path: <?= json_encode($routePath, JSON_UNESCAPED_UNICODE) ?>
+};
+</script>
+<script src="/assets/js/core.js"></script>
+<script src="/assets/js/views.js"></script>
+<script src="/assets/js/views2.js"></script>
+</body>
+</html>

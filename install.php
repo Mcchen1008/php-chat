@@ -1,297 +1,256 @@
 <?php
 /**
- * IM Chat 安装向导（一次性安装入口）。
+ * PHP Chat 安装向导（四步）
+ *  1. 欢迎 + 环境检测
+ *  2. MySQL 数据库配置（测试连接、可自动建库）
+ *  3. 自动建表 + 生成 config.php
+ *  4. 设置管理员账号 → 生成 install.lock，完成安装
  *
- * 流程（前端 assets/js/install.js 分步渲染，与主站同一套 Material You 写法）：
- *   1. 欢迎/环境检查（PHP 版本、PDO MySQL 扩展、目录可写）
- *   2. 配置数据库（主机/端口/库名/用户名/密码，测试连接成功才能继续，可自动建库）
- *   3. 自动建表（users / friend_requests / friendships / messages / settings / groups /
- *      group_members / group_messages 共 8 张）+ 写入 config.php
- *   4. 设置管理员（用户ID/用户名/邮箱/密码）
- *   5. 完成 → 生成 install.lock；此后再次访问本页只显示“已安装”
- *
- * 会话：步骤状态保存在 $_SESSION['install']（数据库凭据仅在安装期间使用，完成后销毁）。
+ * 已安装（存在 install.lock）时本页面拒绝再次运行，防止覆盖配置
  */
+
 declare(strict_types=1);
+error_reporting(E_ALL);
+ini_set('display_errors', '1');
+if (session_save_path() && !is_dir(session_save_path())) {
+    session_save_path(sys_get_temp_dir()); // 默认目录不可写时改用系统临时目录
+}
+session_start();
 
-require __DIR__ . '/src/bootstrap.php';
-Auth::boot();   // 安装向导也需要 session（保存步骤状态）
+$ROOT = __DIR__;
+$LOCK = $ROOT . '/install.lock';
+$step = max(1, (int)($_GET['step'] ?? 1));
+$errors = [];
+$notice = '';
 
-$lockFile   = Config::baseDir() . '/install.lock';
-$installed  = is_file($lockFile);
+// 已安装：展示锁定页（但允许展示第 5 步完成页）
+if (file_exists($LOCK) && $step !== 5) {
+    ?>
+    <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>已安装</title><link rel="stylesheet" href="/assets/css/install.css"></head>
+    <body class="inst-body"><div class="inst-card">
+      <div class="inst-logo">✅</div>
+      <h1>系统已完成安装</h1>
+      <p class="muted">检测到 install.lock，安装向导已锁定。如需重新安装，请先删除项目根目录下的 install.lock 文件。</p>
+      <a class="btn btn-primary" href="index.php">进入首页</a>
+    </div></body></html>
+    <?php
+    exit;
+}
 
-// ============================================================
-// JSON 动作接口（供 install.js 调用）
-// ============================================================
-$action = (string)($_REQUEST['action'] ?? '');
-if ($action !== '') {
-    // 解析 JSON 请求体（install.js 通过 fetch 提交）
-    $in = [];
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $raw = file_get_contents('php://input');
-        if (is_string($raw) && $raw !== '') {
-            $decoded = json_decode($raw, true);
-            if (!is_array($decoded)) {
-                Response::fail(400, 40000, '请求体必须是合法的 JSON');
-            }
-            $in = $decoded;
-        }
-    }
-
-    // 已安装后除 status 外全部拒绝（防止覆盖配置）
-    if ($installed && $action !== 'status') {
-        Response::fail(403, 40300, '系统已安装，如需重装请删除 install.lock 与 config.php');
-    }
-
+// 步骤 2 提交：测试数据库连接（可自动建库），成功后写入 session
+if ($step === 2 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $db = [
+        'host'    => trim($_POST['host'] ?? '127.0.0.1'),
+        'port'    => (int)($_POST['port'] ?? 3306),
+        'name'    => trim($_POST['name'] ?? 'php_chat'),
+        'user'    => trim($_POST['user'] ?? ''),
+        'pass'    => (string)($_POST['pass'] ?? ''),
+        'charset' => 'utf8mb4',
+    ];
+    $createDb = isset($_POST['create_db']);
     try {
-        switch ($action) {
-
-            // ---------- 环境检查 ----------
-            case 'check_env': {
-                $pdoOk = extension_loaded('pdo_mysql');
-                $writable = is_writable(__DIR__);
-                $env = [
-                    ['name' => 'PHP 版本', 'value' => PHP_VERSION,
-                     'ok'   => PHP_VERSION_ID >= 80100,
-                     'warn' => PHP_VERSION_ID < 80400,
-                     'desc' => PHP_VERSION_ID >= 80400 ? '满足推荐版本 8.4' : (PHP_VERSION_ID >= 80100 ? '可用，但推荐 PHP 8.4' : '需要 PHP 8.1 及以上')],
-                    ['name' => 'PDO MySQL 扩展', 'value' => $pdoOk ? '已加载' : '未加载',
-                     'ok'   => $pdoOk, 'desc' => $pdoOk ? '数据库驱动正常' : '请安装 php-mysql 扩展'],
-                    ['name' => 'Session 支持', 'value' => '正常', 'ok' => true, 'desc' => '登录态与安装步骤依赖'],
-                    ['name' => '目录可写', 'value' => $writable ? '可写' : '不可写',
-                     'ok'   => $writable, 'desc' => $writable ? 'config.php / install.lock 可生成' : '请授予站点目录写权限'],
-                ];
-                $allOk = $pdoOk && $writable && PHP_VERSION_ID >= 80100;
-                Response::ok(['env' => $env, 'all_ok' => $allOk]);
-            }
-
-            // ---------- 测试数据库连接 ----------
-            case 'test_db': {
-                $host     = trim((string)($in['host'] ?? '127.0.0.1'));
-                $port     = filter_var($in['port'] ?? 3306, FILTER_VALIDATE_INT);
-                $database = trim((string)($in['database'] ?? ''));
-                $username = trim((string)($in['username'] ?? ''));
-                $password = (string)($in['password'] ?? '');
-                $createDb = !empty($in['create_db']);
-
-                if ($host === '' || mb_strlen($host) > 120) {
-                    throw AppException::validation('主机地址不合法');
-                }
-                if ($port === false || $port < 1 || $port > 65535) {
-                    throw AppException::validation('端口不合法（1 - 65535）');
-                }
-                if (!preg_match('/^[A-Za-z0-9_]{1,64}$/', $database)) {
-                    throw AppException::validation('数据库名仅支持字母、数字、下划线（最长 64）');
-                }
-                if ($username === '' || mb_strlen($username) > 64) {
-                    throw AppException::validation('用户名不合法');
-                }
-
-                $steps = [];
-                try {
-                    // 1) 连接 MySQL 服务器
-                    $pdo = new PDO(
-                        "mysql:host={$host};port={$port};charset=utf8mb4",
-                        $username,
-                        $password,
-                        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]
-                    );
-                    $steps[] = ['name' => '连接 MySQL 服务器', 'ok' => true];
-
-                    // 2) 数据库是否存在（不存在且勾选自动创建时建库）
-                    $stmt = $pdo->prepare(
-                        'SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?'
-                    );
-                    $stmt->execute([$database]);
-                    $dbExists = (bool)$stmt->fetchColumn();
-
-                    if (!$dbExists && $createDb) {
-                        // 数据库名已通过正则白名单校验，这里安全
-                        $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$database}`"
-                            . ' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
-                        $steps[] = ['name' => "创建数据库 {$database}", 'ok' => true];
-                        $dbExists = true;
-                    }
-                    if (!$dbExists) {
-                        Response::fail(400, 40010, "数据库 {$database} 不存在，可勾选“自动创建数据库”后重试", ['steps' => $steps]);
-                    }
-
-                    // 3) 选择数据库并验证写权限（建临时表）
-                    $pdo2 = new PDO(
-                        "mysql:host={$host};port={$port};dbname={$database};charset=utf8mb4",
-                        $username,
-                        $password,
-                        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]
-                    );
-                    $pdo2->exec('CREATE TABLE IF NOT EXISTS __install_test__ (id INT)');
-                    $pdo2->exec('DROP TABLE __install_test__');
-                    $steps[] = ['name' => '数据库写权限验证', 'ok' => true];
-
-                    $mysqlVersion = (string)$pdo2->query('SELECT VERSION()')->fetchColumn();
-
-                    // 凭据存入安装会话，供建表/管理员步骤使用，完成后销毁
-                    $_SESSION['install'] = ['db' => [
-                        'host' => $host, 'port' => $port, 'database' => $database,
-                        'username' => $username, 'password' => $password,
-                    ]];
-                    Response::ok(['steps' => $steps, 'mysql_version' => $mysqlVersion], '连接成功');
-                } catch (PDOException $e) {
-                    Response::fail(400, 40010, '数据库连接失败：' . $e->getMessage(), ['steps' => $steps]);
-                }
-            }
-
-            // ---------- 建表 + 写入配置 ----------
-            case 'migrate': {
-                if (empty($_SESSION['install']['db'])) {
-                    throw AppException::validation('请先完成数据库连接测试');
-                }
-                $db = $_SESSION['install']['db'];
-                $steps = [];
-                try {
-                    // 1) 连接服务器并确保数据库存在（第二步可能未勾选自动创建）
-                    $pdo = new PDO(
-                        "mysql:host={$db['host']};port={$db['port']};charset=utf8mb4",
-                        $db['username'],
-                        $db['password'],
-                        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]
-                    );
-                    $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$db['database']}`"
-                        . ' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
-                    $pdo->exec("USE `{$db['database']}`");
-                    $steps[] = ['name' => '连接数据库', 'ok' => true];
-
-                    // 2) 执行建表 SQL（schema.sql：users / friend_requests / friendships / messages
-                    //    / settings / groups / group_members / group_messages）
-                    $sqlFile = (string)file_get_contents(__DIR__ . '/sql/schema.sql');
-                    // 去掉注释行，按分号拆分语句
-                    $clean = preg_replace('/^\s*--.*$/m', '', $sqlFile) ?? '';
-                    $statements = array_filter(
-                        array_map('trim', explode(';', $clean)),
-                        fn($s) => $s !== ''
-                    );
-                    foreach ($statements as $stmt) {
-                        $pdo->exec($stmt);
-                    }
-
-                    // 校验八张表都已存在
-                    $required = [
-                        'users', 'friend_requests', 'friendships', 'messages',
-                        'settings', 'groups', 'group_members', 'group_messages',
-                    ];
-                    $rows = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
-                    $missing = array_diff($required, $rows);
-                    if ($missing !== []) {
-                        throw AppException::server('建表后仍缺少数据表：' . implode(', ', $missing));
-                    }
-                    $steps[] = ['name' => '创建数据表（用户 / 好友 / 消息 / 设置 / 群聊共 8 张）', 'ok' => true];
-
-                    // 3) 写入 config.php（凭据由 var_export 生成，字符串自动转义）
-                    $config = [
-                        'db' => [
-                            'host'     => $db['host'],
-                            'port'     => (int)$db['port'],
-                            'database' => $db['database'],
-                            'username' => $db['username'],
-                            'password' => $db['password'],
-                            'charset'  => 'utf8mb4',
-                        ],
-                        'app' => [
-                            'name'     => 'IM Chat',
-                            'timezone' => 'Asia/Shanghai',
-                            'debug'    => false,
-                        ],
-                        'queue' => [
-                            'driver' => 'null',   // 消息队列扩展点，接入方式见 docs/QUEUE-EXTENSION.md
-                        ],
-                    ];
-                    $code = "<?php\n"
-                        . '// 本文件由 install.php 自动生成于 ' . date('Y-m-d H:i:s') . "\n"
-                        . "// 手动修改后如遇异常可对照 config.example.php；请勿将本文件提交到版本库。\n"
-                        . 'return ' . var_export($config, true) . ";\n";
-                    if (@file_put_contents(__DIR__ . '/config.php', $code, LOCK_EX) === false) {
-                        throw AppException::server('无法写入 config.php，请检查站点目录写权限');
-                    }
-                    $steps[] = ['name' => '写入配置文件 config.php', 'ok' => true];
-
-                    $_SESSION['install']['migrate_done'] = true;
-                    Response::ok(['steps' => $steps], '建表完成');
-                } catch (PDOException $e) {
-                    $_SESSION['install']['migrate_done'] = false;
-                    Response::fail(500, 50010, '安装中断：' . $e->getMessage(), ['steps' => $steps]);
-                }
-            }
-
-            // ---------- 创建管理员 ----------
-            case 'create_admin': {
-                if (empty($_SESSION['install']['migrate_done'])) {
-                    throw AppException::validation('请先完成建表步骤');
-                }
-                $userid   = Validator::userid($in, 'userid', '管理员用户ID');
-                $username = Validator::username($in, 'username', '用户名');
-                $email    = Validator::email($in);
-                $password = Validator::password($in);
-
-                if (UserRepository::useridExists($userid)) {
-                    throw AppException::conflict('用户ID已存在（登录ID不可重复）');
-                }
-                if (UserRepository::emailExists($email)) {
-                    throw AppException::conflict('邮箱已被使用');
-                }
-
-                $user = UserRepository::create(
-                    $userid,
-                    $username,
-                    $email,
-                    password_hash($password, PASSWORD_DEFAULT),   // 只存哈希，永不存明文
-                    'admin'
-                );
-
-                // 完成 → 生成 install.lock（此后再次访问提示已安装）
-                Install::writeLock();
-
-                // 销毁安装会话中的数据库凭据
-                unset($_SESSION['install']);
-
-                Response::ok(['user' => UserRepository::toPublic($user)], '管理员创建成功');
-            }
-
-            default:
-                Response::fail(404, 40400, '未知操作：' . $action);
-    }
-    } catch (AppException $e) {
-        Response::fail($e->httpStatus, $e->bizCode, $e->getMessage());
-    } catch (Throwable $e) {
-        error_log('[install] ' . get_class($e) . ': ' . $e->getMessage());
-        Response::fail(500, 50000, '服务器内部错误，请稍后重试');
+        $pdo = new PDO("mysql:host={$db['host']};port={$db['port']};charset=utf8mb4", $db['user'], $db['pass'],
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        if ($createDb) {
+            $safeName = preg_replace('/[^A-Za-z0-9_]/', '', $db['name']);
+            if ($safeName === '') throw new RuntimeException('数据库名称无效');
+            $db['name'] = $safeName;
+            $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$safeName}` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+            $notice = "已创建数据库 {$safeName}";
+        }
+        $pdo->exec("USE `{$db['name']}`");
+        $_SESSION['inst_db'] = $db;
+        header('Location: install.php?step=3');
+        exit;
+    } catch (Throwable $ex) {
+        $errors[] = '数据库连接失败：' . $ex->getMessage();
     }
 }
 
-// ============================================================
-// 页面外壳（渲染全部由 assets/js/install.js 完成）
-// ============================================================
-$siteName = 'IM Chat';
-$boot = $installed
-    ? ['installed' => true, 'lock' => Install::readLock()]
-    : ['installed' => false];
-?>
-<!DOCTYPE html>
+// 步骤 3 提交：建表 + 写 config.php
+if ($step === 3 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $db = $_SESSION['inst_db'] ?? null;
+    if (!$db) { header('Location: install.php?step=2'); exit; }
+    try {
+        $pdo = new PDO("mysql:host={$db['host']};port={$db['port']};dbname={$db['name']};charset={$db['charset']}",
+            $db['user'], $db['pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $sql = (string)file_get_contents($ROOT . '/sql/schema.sql');
+        $pdo->exec($sql);
+
+        $tpl = <<<PHP
+<?php
+// 由 install.php 自动生成于 {DATE}
+return [
+    'db' => [
+        'host'    => '{HOST}',
+        'port'    => {PORT},
+        'name'    => '{NAME}',
+        'user'    => '{USER}',
+        'pass'    => '{PASS}',
+        'charset' => 'utf8mb4',
+    ],
+];
+PHP;
+        $code = strtr($tpl, [
+            '{DATE}' => date('Y-m-d H:i'),
+            '{HOST}' => addcslashes($db['host'], "'\\"),
+            '{PORT}' => (string)$db['port'],
+            '{NAME}' => addcslashes($db['name'], "'\\"),
+            '{USER}' => addcslashes($db['user'], "'\\"),
+            '{PASS}' => addcslashes($db['pass'], "'\\"),
+        ]);
+        if (file_put_contents($ROOT . '/config.php', $code) === false) {
+            throw new RuntimeException('无法写入 config.php，请检查目录写权限');
+        }
+        header('Location: install.php?step=4');
+        exit;
+    } catch (Throwable $ex) {
+        $errors[] = '安装失败：' . $ex->getMessage();
+    }
+}
+
+// 步骤 4 提交：创建管理员 + 默认设置 + install.lock
+if ($step === 4 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    try {
+        if (!file_exists($ROOT . '/config.php')) throw new RuntimeException('config.php 不存在，请从第 3 步重新安装');
+        $config = require $ROOT . '/config.php';
+        $c = $config['db'];
+        $pdo = new PDO("mysql:host={$c['host']};port={$c['port']};dbname={$c['name']};charset=utf8mb4",
+            $c['user'], $c['pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+
+        $userid   = trim($_POST['userid'] ?? '');
+        $username = trim($_POST['username'] ?? '');
+        $email    = trim($_POST['email'] ?? '');
+        $pass     = (string)($_POST['password'] ?? '');
+        if (!preg_match('/^[A-Za-z0-9_-]{3,30}$/', $userid)) throw new RuntimeException('管理员登录名只能包含字母、数字、下划线、短横线，长度 3-30');
+        if ($username === '') throw new RuntimeException('请输入展示名');
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) throw new RuntimeException('邮箱格式不正确');
+        if (strlen($pass) < 6) throw new RuntimeException('密码至少 6 位');
+
+        $st = $pdo->prepare('SELECT id FROM users WHERE userid = ? OR email = ?');
+        $st->execute([$userid, $email]);
+        if ($st->fetch()) throw new RuntimeException('登录名或邮箱已被占用');
+
+        $pdo->beginTransaction();
+        $st = $pdo->prepare('INSERT INTO users (userid, username, email, password_hash, role) VALUES (?, ?, ?, ?, "admin")');
+        $st->execute([$userid, $username, $email, password_hash($pass, PASSWORD_DEFAULT)]);
+
+        $siteName = trim($_POST['site_name'] ?? '') ?: 'PHP Chat';
+        $ins = $pdo->prepare('INSERT INTO settings (skey, svalue) VALUES (?, ?) ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)');
+        foreach (['site_name' => $siteName, 'site_icon' => '', 'rewrite_enabled' => '1'] as $k => $v) {
+            $ins->execute([$k, $v]);
+        }
+        $pdo->commit();
+
+        file_put_contents($LOCK, 'installed at ' . date('Y-m-d H:i:s') . PHP_EOL);
+        header('Location: install.php?step=5');
+        exit;
+    } catch (Throwable $ex) {
+        $errors[] = $ex->getMessage();
+    }
+}
+
+// 环境检测
+$checks = [
+    'PHP 版本 ≥ 8.0（推荐 8.4，当前 ' . PHP_VERSION . '）' => version_compare(PHP_VERSION, '8.0.0', '>='),
+    'PDO 扩展'                        => extension_loaded('pdo'),
+    'pdo_mysql 扩展'                  => extension_loaded('pdo_mysql'),
+    'session 扩展'                    => extension_loaded('session'),
+    'config 目录可写（生成 config.php）' => is_writable($ROOT),
+    'uploads 目录可写（头像/图标上传）'  => is_writable($ROOT . '/uploads') || @mkdir($ROOT . '/uploads', 0775, true),
+];
+$allOk = !in_array(false, $checks, true);
+$stepTitle = [1 => '欢迎安装', 2 => '配置数据库', 3 => '创建数据表', 4 => '设置管理员', 5 => '安装完成'][$step] ?? '安装';
+?><!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>安装向导 · <?= htmlspecialchars($siteName) ?></title>
-<link rel="icon" href="assets/img/favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/css/app.css">
+<title>安装向导 · <?= htmlspecialchars($stepTitle) ?></title>
+<link rel="stylesheet" href="/assets/css/install.css">
 </head>
-<body class="auth-body">
-<div id="app"></div>
-<script>
-  window.__BOOT__ = <?= json_encode($boot, JSON_UNESCAPED_UNICODE) ?>;
-</script>
-<script src="assets/js/core.js"></script>
-<script src="assets/js/install.js"></script>
+<body class="inst-body">
+<div class="inst-card">
+  <div class="inst-logo">💬</div>
+  <h1>PHP Chat 安装向导</h1>
+
+  <div class="inst-steps">
+    <?php for ($i = 1; $i <= 5; $i++): ?>
+      <span class="step-dot<?= $i === $step ? ' on' : ($i < $step ? ' done' : '') ?>"><?= $i ?></span>
+    <?php endfor; ?>
+    <span class="step-label"><?= htmlspecialchars($stepTitle) ?></span>
+  </div>
+
+  <?php foreach ($errors as $er): ?>
+    <div class="inst-alert">⚠️ <?= htmlspecialchars($er) ?></div>
+  <?php endforeach; ?>
+  <?php if ($notice): ?>
+    <div class="inst-ok">✅ <?= htmlspecialchars($notice) ?></div>
+  <?php endif; ?>
+
+  <?php if ($step === 1): ?>
+    <p class="muted">欢迎使用 PHP Chat！本向导将引导你完成数据库配置、数据表创建和管理员账号设置，全程自动完成。</p>
+    <ul class="check-list">
+      <?php foreach ($checks as $label => $ok): ?>
+        <li class="<?= $ok ? 'ok' : 'no' ?>"><?= $ok ? '✅' : '❌' ?> <?= htmlspecialchars($label) ?></li>
+      <?php endforeach; ?>
+    </ul>
+    <div class="inst-actions">
+      <a class="btn btn-primary <?= $allOk ? '' : 'disabled' ?>" href="install.php?step=2"><?= $allOk ? '开始安装' : '请先解决上方问题' ?></a>
+    </div>
+
+  <?php elseif ($step === 2): ?>
+    <p class="muted">填写 MySQL / MariaDB 连接信息。若数据库不存在可勾选自动创建。</p>
+    <form method="post" action="install.php?step=2" class="inst-form">
+      <label>数据库主机<input name="host" value="127.0.0.1" required></label>
+      <label>端口<input name="port" value="3306" required></label>
+      <label>数据库名<input name="name" value="php_chat" required></label>
+      <label>用户名<input name="user" required autocomplete="off"></label>
+      <label>密码<input name="pass" type="password" autocomplete="off"></label>
+      <label class="chk"><input type="checkbox" name="create_db" value="1" checked> 数据库不存在时自动创建</label>
+      <div class="inst-actions">
+        <a class="btn btn-ghost" href="install.php?step=1">上一步</a>
+        <button class="btn btn-primary" type="submit">测试连接并继续</button>
+      </div>
+    </form>
+
+  <?php elseif ($step === 3): ?>
+    <p class="muted">将执行 sql/schema.sql 创建全部数据表（users / friend_requests / friends / groups / group_members / messages / settings），并生成 config.php。</p>
+    <div class="inst-actions">
+      <a class="btn btn-ghost" href="install.php?step=2">上一步</a>
+      <form method="post" action="install.php?step=3" style="display:inline">
+        <button class="btn btn-primary" type="submit">开始建表并写入配置</button>
+      </form>
+    </div>
+
+  <?php elseif ($step === 4): ?>
+    <p class="muted">创建站点管理员账号，并设置网站名称（之后可在「系统设置」中修改网站名称、图标与伪静态开关）。</p>
+    <form method="post" action="install.php?step=4" class="inst-form">
+      <label>管理员登录名（userid）<input name="userid" value="admin" required></label>
+      <label>展示名（username）<input name="username" value="管理员" required></label>
+      <label>邮箱<input name="email" type="email" required></label>
+      <label>密码（至少 6 位）<input name="password" type="password" required></label>
+      <label>网站名称<input name="site_name" value="PHP Chat"></label>
+      <div class="inst-actions">
+        <a class="btn btn-ghost" href="install.php?step=3">上一步</a>
+        <button class="btn btn-primary" type="submit">完成安装</button>
+      </div>
+    </form>
+
+  <?php else: ?>
+    <p class="muted">🎉 安装完成！已生成 config.php 与 install.lock，数据表创建完毕，管理员账号已就绪。</p>
+    <ul class="check-list">
+      <li class="ok">✅ 数据表创建完成</li>
+      <li class="ok">✅ config.php 已生成</li>
+      <li class="ok">✅ install.lock 已生成（防重复安装）</li>
+      <li class="ok">✅ 管理员账号已创建</li>
+    </ul>
+    <div class="inst-actions">
+      <a class="btn btn-primary" href="/login">进入登录页</a>
+      <a class="btn btn-ghost" href="/">打开首页</a>
+    </div>
+  <?php endif; ?>
+</div>
 </body>
 </html>
