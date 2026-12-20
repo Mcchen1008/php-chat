@@ -158,9 +158,10 @@
       render();
     } catch (e) {
       state.formError = e.message;
-      renderDialogError();
     } finally {
       state.creating = false;
+      // 必须在 finally 重置 creating 之后重渲染按钮，否则按钮会永久停留在“创建中…”（禁用）
+      renderDialogError();
     }
   }
 
@@ -211,9 +212,10 @@
       render();
     } catch (e) {
       state.editError = e.message;
-      renderEditError();
     } finally {
       state.saving = false;
+      // 与 createUser 相同：finally 重置 saving 后再渲染，避免按钮卡在“保存中…”
+      renderEditError();
     }
   }
 
