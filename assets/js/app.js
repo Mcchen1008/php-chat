@@ -36,6 +36,7 @@
     createGroupForm: { name: '', selected: [] },
     createGroupError: '',
     creatingGroup: false,
+    settings: {},            // 站点公开配置（settings/public：好友/消息/上传/实时等 P0 项）
     messages: [],
     msgIds: new Set(),       // 消息 id 去重集合
     lastId: 0,               // 已加载最大消息 id（增量拉取游标 after_id）
@@ -78,6 +79,16 @@
     try {
       state.badges = await api(R.badges);
     } catch (e) { /* 角标拉取失败静默，下轮轮询重试 */ }
+  }
+
+  /** 站点公开配置（v1.4）：好友删除开关 / 撤回窗口 / 上传限制 / 实时开关等，控制前端入口 */
+  async function loadSettings() {
+    try {
+      const data = await api(R.settingsPublic);
+      state.settings = (data && data.settings) || {};
+    } catch (e) {
+      state.settings = {};   // 失败按保守默认（功能入口按后端配置渲染）
+    }
   }
 
   /** 打开会话：type = 'friend' | 'group'；首次加载最近 50 条 */
@@ -643,6 +654,13 @@
           ${convSwitchRow('免打扰', 'is_muted', Number(conv.is_muted) === 1, '不显示未读红点数字，仅灰色圆点提示')}
           ${convSwitchRow('拉黑', 'is_blocked', Number(conv.is_blocked) === 1, '拉黑后双方都无法发送新消息，会话从列表隐藏')}
           <div class="inline-error" id="cps-error"></div>
+          ${Number((state.settings && state.settings['friends.allow_delete']) || 0) === 1 ? `
+            <div class="section-title">危险操作</div>
+            <div class="about-row">
+              <span>删除好友：双向解除好友关系，双方列表同步移除；聊天记录保留（与拉黑互相独立）</span>
+              <button class="md-btn text danger small" id="fd-delete-btn">${icon('delete', 16)} 删除好友</button>
+            </div>
+          ` : ''}
           <div class="dialog-actions">
             <span class="spacer" style="flex:1;"></span>
             <button class="md-btn text" id="cps-close">关闭</button>
@@ -981,6 +999,31 @@
     }
   }
 
+  /**
+   * 删除好友（v1.4）：双向解除，双方好友列表同步移除；单聊会话保留、消息不清。
+   * 入口在好友设置弹窗（需后台 friends.allow_delete 开启）；二次确认防误触。
+   */
+  function deleteCurrentFriend() {
+    const conv = selectedConv();
+    if (!conv) return;
+    const name = conv.username || ('用户 #' + conv.id);
+    if (!confirm('确定删除好友「' + name + '」？\n\n· 双方好友列表将同步移除\n· 聊天记录保留，可手动逐条删除\n· 与拉黑互相独立，删除后仍可重新添加好友')) return;
+    api(R.friendDelete(state.selectedId), { method: 'DELETE' })
+      .then(async () => {
+        toast('已删除好友', 'success');
+        state.convPanelOpen = false;
+        state.selectedId = 0;
+        state.peer = null;
+        await loadConversations();
+        render();
+      })
+      .catch((e) => {
+        const errEl = document.getElementById('cps-error');
+        if (errEl) errEl.textContent = e.message;
+        toast(e.message, 'error');
+      });
+  }
+
   /* ================= @ 提及面板（v1.3，仅群聊） =================
    * 输入 @ 触发：弹出行内成员面板；继续输入按名字过滤；
    * ↑/↓ 导航、回车选中、Esc 关闭；鼠标点击也可选中。 */
@@ -1301,6 +1344,10 @@
         Postcard.show('user', state.selectedId);
       };
 
+      // 好友：删除好友（v1.4，双向解除；入口在好友设置弹窗，需后台开启）
+      const fdDelete = document.getElementById('fd-delete-btn');
+      if (fdDelete) fdDelete.onclick = deleteCurrentFriend;
+
       // 群：查看群明信片（v1.3 补充缺失入口）
       const gpPostcard = document.getElementById('gp-postcard-btn');
       if (gpPostcard) gpPostcard.onclick = () => {
@@ -1611,6 +1658,7 @@
     } catch (e) {
       toast(e.message, 'error');
     }
+    await loadSettings();
     await loadFriends();
     await loadBadges();
     // 深链：/chat/{好友ID|group-群ID} 直接打开会话

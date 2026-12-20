@@ -285,6 +285,29 @@ final class FriendRepository
         $stmt->execute([$a, $b, $b, $a]);
     }
 
+    /**
+     * 删除好友（v1.4）：双向解除好友关系，双方好友列表同步移除。
+     *  - 与拉黑互相独立：删除就是删除，不影响/不依赖任何一方的拉黑状态；
+     *  - 单聊会话消息保留（不清历史，除非用户手动逐条删除）；
+     *  - 好友请求历史保留（重新添加时复用同一行，见 sendRequest）。
+     * @return int 删除的关系行数（正常应为 2）
+     */
+    public static function deleteFriend(int $meId, int $friendId): int
+    {
+        if ($meId === $friendId) {
+            throw AppException::validation('不能删除自己');
+        }
+        if (!self::areFriends($meId, $friendId)) {
+            throw AppException::notFound('你们还不是好友');
+        }
+        $stmt = Db::pdo()->prepare(
+            'DELETE FROM friendships
+             WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'
+        );
+        $stmt->execute([$meId, $friendId, $friendId, $meId]);
+        return $stmt->rowCount();
+    }
+
     // ================= 用户搜索（邀请好友入口） =================
 
     /**

@@ -64,6 +64,7 @@ const API_ROUTES = {
   // v1.3：红点角标 / 会话设置 / 明信片 / 个人资料
   badges:           'badges',                 // GET：未读消息总数 + 待处理好友邀请数
   friendSettings:   'friends/settings',       // POST：好友会话 置顶/免打扰/拉黑
+  friendDelete:     (id) => `friends/${id}`,  // DELETE：删除好友（双向解除，会话保留，v1.4）
   groupMemberSettings: 'groups/member_settings', // POST：群会话 置顶/免打扰/拉黑
   userProfile:      'users/profile',          // PUT：修改自己的展示名与简介（明信片）
   userPostcard:     'users/postcard',         // GET：用户明信片（含好友/邀请状态）

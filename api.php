@@ -216,6 +216,19 @@ try {
         Response::ok(null, '已拒绝好友请求');
     }
 
+    // ==================== 删除好友（v1.4） ====================
+    // 双向解除好友关系，双方好友列表同步移除；单聊会话消息保留（不自动清理）。
+    // 与拉黑互相独立。后台可配置关闭（settings: friends.allow_delete，默认开启）。
+    if (preg_match('#^friends/(\d+)$#', $route, $m) && $method === 'DELETE') {
+        $me      = Auth::requireUser();
+        $friendId = (int)$m[1];
+        if (!SettingRepository::flag('friends.allow_delete')) {
+            throw AppException::forbidden('管理员已禁止删除好友，如有需要请联系管理员');
+        }
+        $removed = FriendRepository::deleteFriend((int)$me['id'], $friendId);
+        Response::ok(['removed' => $removed], '已删除好友（双方好友列表已同步移除，聊天记录保留）');
+    }
+
     // ==================== 会话与消息 ====================
     if ($route === 'conversations' && $method === 'GET') {
         $me   = Auth::requireUser();
