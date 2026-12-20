@@ -33,11 +33,12 @@ final class Auth
         session_start();
     }
 
-    /** 写入登录态 */
+    /** 写入登录态（会话同时记录密码版本号：改密/重置后旧会话立即失效，v1.4） */
     public static function login(array $user): void
     {
         session_regenerate_id(true);
         $_SESSION['uid'] = (int)$user['id'];
+        $_SESSION['pwd_version'] = (int)($user['pwd_version'] ?? 0);
     }
 
     public static function logout(): void
@@ -56,8 +57,21 @@ final class Auth
     }
 
     /**
+     * 会话中的密码版本号与账号当前版本号是否一致。
+     * v1.4：修改密码 / 找回重置 / 管理员重置都会使 pwd_version +1，
+     * 持有旧版本号的会话立即视为失效（强制重新登录，全端生效）。
+     */
+    private static function pwdVersionStale(array $user): bool
+    {
+        if (!array_key_exists('pwd_version', $_SESSION)) {
+            return false;   // v1.3 存量会话无该键：不误杀，登录态持续到自然过期
+        }
+        return (int)$_SESSION['pwd_version'] !== (int)($user['pwd_version'] ?? 0);
+    }
+
+    /**
      * 当前登录用户（实时读库）。
-     * 未登录 / 用户已删除 / 已被封禁 → null。
+     * 未登录 / 用户已删除 / 已被封禁 / 密码版本号过期（改密后旧会话）→ null。
      */
     public static function user(): ?array
     {
@@ -66,13 +80,13 @@ final class Auth
             return null;
         }
         $u = UserRepository::findById($uid);
-        if ($u === null || (int)$u['is_banned'] === 1) {
+        if ($u === null || (int)$u['is_banned'] === 1 || self::pwdVersionStale($u)) {
             return null;
         }
         return $u;
     }
 
-    /** API 专用：要求已登录，且实时校验 is_banned（被封禁立即失效） */
+    /** API 专用：要求已登录，且实时校验 is_banned 与密码版本号（被封禁/改密立即失效） */
     public static function requireUser(): array
     {
         $uid = self::id();
@@ -85,6 +99,11 @@ final class Auth
         }
         if ((int)$u['is_banned'] === 1) {
             throw AppException::banned();   // 接口层统一封禁校验
+        }
+        if (self::pwdVersionStale($u)) {
+            // 密码已变更：销毁旧会话并要求重新登录
+            self::logout();
+            throw AppException::unauthorized('密码已修改，请重新登录');
         }
         return $u;
     }

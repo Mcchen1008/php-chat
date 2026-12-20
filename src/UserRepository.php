@@ -11,9 +11,9 @@ declare(strict_types=1);
  */
 final class UserRepository
 {
-    /** SELECT 公共字段 */
+    /** SELECT 公共字段（v1.4：含 pwd_version/last_reset_at/reset_notice_seen） */
     private const FIELDS =
-        'id, userid, username, email, password_hash, role, is_banned, avatar, bio, created_at';
+        'id, userid, username, email, password_hash, role, is_banned, avatar, bio, created_at, pwd_version, last_reset_at, reset_notice_seen';
 
     public static function findById(int $id): ?array
     {
@@ -147,6 +147,47 @@ final class UserRepository
             throw AppException::userNotFound();
         }
         return $u;
+    }
+
+    /**
+     * 更新密码哈希并使旧会话全部失效（v1.4）。
+     * pwd_version +1：所有持有旧版本号的会话在下一请求即被判定失效（强制重新登录）。
+     * 用于：自助修改密码 / 管理员重置 / 找回密码重置。
+     * @param string|null $lastResetAt 非空时记录重置时间（找回/管理员重置，站内通知用）
+     */
+    public static function updatePassword(int $id, string $passwordHash, ?string $lastResetAt = null): void
+    {
+        $sql = 'UPDATE users SET password_hash = ?, pwd_version = pwd_version + 1';
+        $params = [$passwordHash];
+        if ($lastResetAt !== null) {
+            $sql .= ', last_reset_at = ?, reset_notice_seen = 0';
+            $params[] = $lastResetAt;
+        }
+        $sql .= ' WHERE id = ?';
+        $params[] = $id;
+        $stmt = Db::pdo()->prepare($sql);
+        $stmt->execute($params);
+    }
+
+    /** 仅递增密码版本号（密码哈希由 update() 落库后调用，使旧会话失效，v1.4） */
+    public static function bumpPwdVersion(int $id, ?string $lastResetAt = null): void
+    {
+        $sql = 'UPDATE users SET pwd_version = pwd_version + 1';
+        $params = [];
+        if ($lastResetAt !== null) {
+            $sql .= ', last_reset_at = ?, reset_notice_seen = 0';
+            $params[] = $lastResetAt;
+        }
+        $sql .= ' WHERE id = ?';
+        $params[] = $id;
+        Db::pdo()->prepare($sql)->execute($params);
+    }
+
+    /** 标记「密码被重置」站内通知为已读（v1.4） */
+    public static function markResetNoticeSeen(int $id): void
+    {
+        Db::pdo()->prepare('UPDATE users SET reset_notice_seen = 1 WHERE id = ?')
+            ->execute([$id]);
     }
 
     /**

@@ -23,6 +23,8 @@ const API_ROUTES = {
   login:    'auth/login',
   logout:   'auth/logout',
   me:       'auth/me',
+  accountPassword: 'account/password',           // POST：自助修改密码（成功后强制重登，v1.4）
+  resetNoticeAck:  'account/reset-notice/ack',   // POST：密码重置站内通知标记已读（v1.4）
   // 用户搜索（邀请好友）
   userSearch: 'users/search',
   // 好友

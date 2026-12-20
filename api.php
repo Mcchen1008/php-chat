@@ -94,7 +94,49 @@ try {
         if ((int)$u['is_banned'] === 1) {
             throw AppException::banned();           // 封禁会话立即失效
         }
-        Response::ok(['user' => UserRepository::toPublic($u)]);
+        // v1.4：密码版本号过期（改密/重置后旧会话）→ 立即失效并要求重新登录
+        if (array_key_exists('pwd_version', $_SESSION)
+            && (int)$_SESSION['pwd_version'] !== (int)$u['pwd_version']) {
+            Auth::logout();
+            throw AppException::unauthorized('密码已修改，请重新登录');
+        }
+        $data = ['user' => UserRepository::toPublic($u)];
+        // v1.4：密码被重置的站内通知（recover.notify_user 开启且未读时下发）
+        if (SettingRepository::flag('recover.notify_user')
+            && (int)$u['reset_notice_seen'] === 0
+            && $u['last_reset_at'] !== null) {
+            $data['reset_notice'] = ['at' => (string)$u['last_reset_at']];
+        }
+        Response::ok($data);
+    }
+
+    // ==================== 自助修改密码（v1.4） ====================
+    // 流程：验证旧密码 → 设置新密码；成功后当前登录状态不保留（旧会话全部失效），
+    // 客户端强制重新登录。后台可配置关闭（settings: account.allow_change_password，默认开启）。
+    if ($route === 'account/password' && $method === 'POST') {
+        $me = Auth::requireUser();
+        if (!SettingRepository::flag('account.allow_change_password')) {
+            throw AppException::forbidden('管理员已禁止自助修改密码，如有需要请联系管理员');
+        }
+        $old = (string)($in['old_password'] ?? '');
+        $new = Validator::password($in, 'new_password', '新密码');
+        if ($new === $old) {
+            throw AppException::validation('新密码不能与旧密码相同');
+        }
+        if (!password_verify($old, $me['password_hash'])) {
+            throw AppException::validation('旧密码不正确');
+        }
+        UserRepository::updatePassword((int)$me['id'], password_hash($new, PASSWORD_DEFAULT));
+        OpLog::write('account.change_password', (string)$me['userid'], '用户自助修改密码，旧会话已失效', (int)$me['id'], (string)$me['username']);
+        Auth::logout();   // 不保留当前登录状态：会话销毁，前端跳登录页
+        Response::ok(null, '密码已修改，请重新登录');
+    }
+
+    // 密码重置站内通知：标记已读（v1.4）
+    if ($route === 'account/reset-notice/ack' && $method === 'POST') {
+        $me = Auth::requireUser();
+        UserRepository::markResetNoticeSeen((int)$me['id']);
+        Response::ok(null);
     }
 
     // ==================== 用户搜索（邀请好友） ====================
@@ -428,10 +470,12 @@ try {
             $fields['email'] = $email;
         }
 
-        // 密码重置：留空/不传 = 不修改
+        // 密码重置：留空/不传 = 不修改（v1.4：重置后该账号旧会话全部失效 + 操作日志）
+        $pwdReset = false;
         if (isset($in['password']) && (string)$in['password'] !== '') {
             $password = Validator::password($in);
             $fields['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
+            $pwdReset = true;
         }
 
         // 角色：不能修改自己的角色（唯一管理员的自我保护）；
@@ -453,6 +497,17 @@ try {
         }
 
         $u = UserRepository::update($id, $fields);
+        if ($pwdReset) {
+            // v1.4：管理员重置密码 → pwd_version +1 使该账号所有旧会话失效，并写操作日志
+            UserRepository::bumpPwdVersion($id, date('Y-m-d H:i:s'));
+            OpLog::write(
+                'admin.reset_password',
+                (string)($u['userid'] ?? ('#' . $id)),
+                '管理员重置密码，该账号旧会话已全部失效',
+                (int)$me['id'],
+                (string)$me['username']
+            );
+        }
         Response::ok(['user' => UserRepository::toPublic($u)], '用户信息已更新');
     }
 

@@ -37,6 +37,9 @@
     createGroupError: '',
     creatingGroup: false,
     settings: {},            // 站点公开配置（settings/public：好友/消息/上传/实时等 P0 项）
+    pwdDialogOpen: false,    // 修改密码对话框（v1.4）
+    pwdError: '',
+    pwdSubmitting: false,
     messages: [],
     msgIds: new Set(),       // 消息 id 去重集合
     lastId: 0,               // 已加载最大消息 id（增量拉取游标 after_id）
@@ -526,6 +529,11 @@
         <div class="about-row"><span>邮箱</span><span class="value">${esc(state.me.email)}</span></div>
         <div class="about-row"><span>角色</span>${roleChip}</div>
         <div class="about-row"><span>注册时间</span><span class="value">${esc(state.me.created_at)}</span></div>
+        <div class="section-title">账号安全</div>
+        <div class="about-row">
+          <span>修改密码：验证旧密码后设置新密码，成功后需重新登录</span>
+          <button class="md-btn tonal small" id="pwd-open-btn">${icon('lock', 16)} 修改密码</button>
+        </div>
         <div class="section-title">其他</div>
         <button class="md-btn text danger" id="logout-btn" style="height:40px;font-size:14px;padding:0 0;">
           <span style="display:inline-flex;align-items:center;gap:6px;">${icon('logout', 18)} 退出登录</span>
@@ -1024,6 +1032,117 @@
       });
   }
 
+  /**
+   * 修改密码对话框（v1.4）：验证旧密码 → 设置新密码 → 确认新密码。
+   * 提供强度提示（长度 + 字符多样性），但不强制复杂规则；提交成功后强制重新登录。
+   */
+  function pwdStrength(pw) {
+    if (!pw) return { score: -1, label: '', cls: '' };
+    let s = 0;
+    if (pw.length >= 8) s++;
+    if (pw.length >= 12) s++;
+    if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) s++;
+    if (/\d/.test(pw)) s++;
+    if (/[^A-Za-z0-9]/.test(pw)) s++;
+    const map = [
+      { label: '弱（建议加长到 8 位以上）', cls: 'weak' },
+      { label: '一般（可混合大小写/数字/符号）', cls: 'mid' },
+      { label: '较强', cls: 'good' },
+      { label: '强', cls: 'good' },
+    ];
+    const idx = Math.min(Math.floor(s / 2), map.length - 1);
+    return { score: s, label: map[idx].label, cls: map[idx].cls };
+  }
+
+  function pwdDialogHTML() {
+    if (!state.pwdDialogOpen) return '';
+    return `
+      <div class="dialog-backdrop" id="pwd-backdrop">
+        <div class="dialog" style="max-width:420px;">
+          <h3>修改密码</h3>
+          <div class="form-field">
+            <label>旧密码</label>
+            <input id="pwd-old" type="password" autocomplete="current-password" placeholder="输入当前密码">
+          </div>
+          <div class="form-field">
+            <label>新密码</label>
+            <input id="pwd-new" type="password" autocomplete="new-password" placeholder="6-64 位">
+            <div class="pwd-strength" id="pwd-strength"></div>
+          </div>
+          <div class="form-field">
+            <label>确认新密码</label>
+            <input id="pwd-confirm" type="password" autocomplete="new-password" placeholder="再次输入新密码">
+          </div>
+          <div class="inline-error" id="pwd-error">${esc(state.pwdError)}</div>
+          <div class="dialog-actions">
+            <button class="md-btn text" id="pwd-cancel">取消</button>
+            <button class="md-btn filled" id="pwd-submit" ${state.pwdSubmitting ? 'disabled' : ''}>${state.pwdSubmitting ? '提交中…' : '确认修改'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function submitChangePassword() {
+    if (state.pwdSubmitting) return;
+    const oldEl = document.getElementById('pwd-old');
+    const newEl = document.getElementById('pwd-new');
+    const confirmEl = document.getElementById('pwd-confirm');
+    const errEl = document.getElementById('pwd-error');
+    state.pwdError = '';
+    const oldPw = oldEl ? oldEl.value : '';
+    const newPw = newEl ? newEl.value : '';
+    const confirmPw = confirmEl ? confirmEl.value : '';
+    if (!oldPw) { state.pwdError = '请输入旧密码'; if (errEl) errEl.textContent = state.pwdError; return; }
+    if (newPw.length < 6 || newPw.length > 64) { state.pwdError = '新密码长度需在 6 - 64 位之间'; if (errEl) errEl.textContent = state.pwdError; return; }
+    if (newPw !== confirmPw) { state.pwdError = '两次输入的新密码不一致'; if (errEl) errEl.textContent = state.pwdError; return; }
+    if (newPw === oldPw) { state.pwdError = '新密码不能与旧密码相同'; if (errEl) errEl.textContent = state.pwdError; return; }
+    state.pwdSubmitting = true;
+    const btn = document.getElementById('pwd-submit');
+    if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+    try {
+      const data = await api(R.accountPassword, {
+        method: 'POST',
+        body: { old_password: oldPw, new_password: newPw },
+      });
+      toast(data && data.message ? data.message : '密码已修改，请重新登录', 'success');
+      // 改密成功不保留登录状态：旧会话已失效，跳转登录页
+      location.href = PAGE_URL.login;
+    } catch (e) {
+      state.pwdSubmitting = false;
+      state.pwdError = e.message;
+      if (btn) { btn.disabled = false; btn.textContent = '确认修改'; }
+      if (errEl) errEl.textContent = e.message;
+    }
+  }
+
+  function bindPwdDialogEvents() {
+    const backdrop = document.getElementById('pwd-backdrop');
+    if (!backdrop) return;
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) { state.pwdDialogOpen = false; render(); }
+    });
+    const cancel = document.getElementById('pwd-cancel');
+    if (cancel) cancel.onclick = () => { state.pwdDialogOpen = false; render(); };
+    const submit = document.getElementById('pwd-submit');
+    if (submit) submit.onclick = submitChangePassword;
+    ['pwd-old', 'pwd-new', 'pwd-confirm'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') submitChangePassword();
+      });
+    });
+    const newEl = document.getElementById('pwd-new');
+    const meter = document.getElementById('pwd-strength');
+    if (newEl && meter) {
+      newEl.addEventListener('input', () => {
+        const s = pwdStrength(newEl.value);
+        meter.textContent = s.label;
+        meter.className = 'pwd-strength ' + (s.cls || '');
+      });
+    }
+  }
+
   /* ================= @ 提及面板（v1.3，仅群聊） =================
    * 输入 @ 触发：弹出行内成员面板；继续输入按名字过滤；
    * ↑/↓ 导航、回车选中、Esc 关闭；鼠标点击也可选中。 */
@@ -1158,6 +1277,7 @@
       <div class="pc">${railHTML}<div class="list-col">${listHTML}</div><div class="content">${contentHTML}</div></div>
       ${createGroupDialogHTML()}
       ${convSettingsHTML()}
+      ${pwdDialogHTML()}
     `;
     renderBadges();
     bindPCEvents();
@@ -1239,6 +1359,14 @@
     // 退出登录
     const logoutBtn = document.getElementById('logout-btn');
     if (logoutBtn) logoutBtn.onclick = logout;
+
+    // 修改密码（v1.4）
+    const pwdOpen = document.getElementById('pwd-open-btn');
+    if (pwdOpen) pwdOpen.onclick = () => {
+      state.pwdDialogOpen = true;
+      state.pwdError = '';
+      render();
+    };
 
     // 聊天区：发送 / 输入 / 统一设置按钮（v1.3：刷新与群设置已合并）
     const convSettingsBtn = document.getElementById('conv-settings-btn');
@@ -1378,6 +1506,9 @@
       const leave = document.getElementById('gp-leave');
       if (leave) leave.onclick = leaveCurrentGroup;
     }
+
+    // ---- 修改密码对话框（v1.4，PC/移动端共用） ----
+    bindPwdDialogEvents();
   }
 
   function bindConvListEvents() {
@@ -1492,6 +1623,7 @@
       </div>
       ${createGroupDialogHTML()}
       ${convSettingsHTML()}
+      ${pwdDialogHTML()}
     `;
     renderBadges();
 

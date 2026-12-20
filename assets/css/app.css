@@ -1007,3 +1007,128 @@ body.auth-body #app { height: auto; min-height: 100vh; overflow: visible; }
   color: var(--md-on-surface);
 }
 .mgmt-search-row .search-field { flex: 1; }
+
+/* ============================================================
+ * v1.4（P0）新增样式
+ * ============================================================ */
+
+/* ---- 修改密码：强度提示 ---- */
+.pwd-strength {
+  min-height: 16px; margin-top: 6px; font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+.pwd-strength.weak { color: #b3261e; }
+.pwd-strength.mid { color: #b3671e; }
+.pwd-strength.good { color: #1e7b36; }
+
+/* ---- 消息操作菜单（长按 / 右键：引用 + 撤回 / 删除，v1.4） ---- */
+.msg-menu {
+  position: fixed; z-index: 90; min-width: 120px;
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant); border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.18); overflow: hidden; padding: 4px;
+}
+.msg-menu .menu-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 9px 14px; font-size: 13px; color: var(--md-on-surface);
+  background: none; border: none; border-radius: 8px; cursor: pointer; text-align: left;
+}
+.msg-menu .menu-item:hover { background: var(--md-surface-container-high); }
+.msg-menu .menu-item.danger { color: #b3261e; }
+
+/* ---- 引用块（消息引用回复） ---- */
+.quote-block {
+  display: block; margin: 2px 0 6px; padding: 6px 10px;
+  border-left: 3px solid var(--md-primary, #2e6e4e);
+  background: var(--md-surface-container-high, rgba(0,0,0,.06));
+  border-radius: 6px; font-size: 12px; color: var(--md-on-surface-variant);
+  max-width: 100%; overflow: hidden;
+}
+.quote-block .quote-head { display: block; font-weight: 500; margin-bottom: 2px; }
+.quote-block .quote-text { display: block; opacity: .85; white-space: pre-wrap; word-break: break-word; }
+
+/* ---- 引用回复输入条 ---- */
+.reply-bar {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 16px 4px; padding: 6px 12px;
+  background: var(--md-surface-container); border-radius: 12px;
+  font-size: 12px; color: var(--md-on-surface-variant);
+}
+.reply-bar .reply-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-bar button { background: none; border: none; cursor: pointer; color: var(--md-on-surface-variant); display: flex; }
+
+/* ---- 图片消息 / 文件卡片（v1.4） ---- */
+.msg-image {
+  max-width: min(260px, 60vw); max-height: 260px; border-radius: 10px;
+  display: block; cursor: zoom-in; object-fit: cover;
+}
+.file-card {
+  display: flex; align-items: center; gap: 10px; min-width: 200px; max-width: 280px;
+  background: var(--md-surface-container-high); border-radius: 10px; padding: 10px 12px;
+  cursor: default;
+}
+.file-card .fc-icon {
+  width: 38px; height: 38px; border-radius: 10px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--md-surface-container); color: var(--md-primary);
+}
+.file-card .fc-body { flex: 1; min-width: 0; }
+.file-card .fc-name { font-size: 13px; font-weight: 500; color: var(--md-on-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-card .fc-meta { font-size: 11px; color: var(--md-on-surface-variant); margin-top: 2px; }
+.file-card .fc-actions { display: flex; gap: 2px; flex: none; }
+.file-card .fc-actions button {
+  background: none; border: none; cursor: pointer; color: var(--md-primary);
+  padding: 4px; border-radius: 8px; display: flex;
+}
+.file-card .fc-actions button:hover { background: var(--md-surface-container); }
+
+/* ---- 图片灯箱（点击放大查看） ---- */
+.lightbox {
+  position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,.82);
+  display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+}
+.lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 8px; }
+
+/* ---- 上传进度条（消息附件，v1.4） ---- */
+.upload-panel { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 6px; }
+.upload-item {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--md-surface-container); border-radius: 10px; padding: 6px 10px; font-size: 12px;
+}
+.upload-item .up-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--md-on-surface); }
+.upload-item .up-status { color: var(--md-on-surface-variant); flex: none; }
+.upload-item .up-status.err { color: #b3261e; }
+.upload-item .up-retry {
+  flex: none; background: none; border: 1px solid var(--md-outline-variant);
+  border-radius: 8px; padding: 2px 8px; font-size: 12px; cursor: pointer; color: var(--md-primary);
+}
+.upload-item .up-bar { position: relative; flex: none; width: 70px; height: 5px; border-radius: 3px; background: var(--md-surface-container-high); overflow: hidden; }
+.upload-item .up-bar > i { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--md-primary); transition: width .15s; }
+
+/* ---- 文本预览弹层（js/txt/md 等纯文本预览，不执行） ---- */
+.text-preview {
+  position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,.55);
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.text-preview .tp-box {
+  background: var(--md-surface-container); border-radius: 16px;
+  width: min(760px, 94vw); max-height: 86vh; display: flex; flex-direction: column; overflow: hidden;
+}
+.text-preview .tp-head {
+  display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+  border-bottom: 1px solid var(--md-outline-variant); font-size: 14px; font-weight: 500;
+}
+.text-preview .tp-head .tp-meta { font-size: 12px; font-weight: 400; color: var(--md-on-surface-variant); }
+.text-preview .tp-head button { margin-left: auto; background: none; border: none; cursor: pointer; display: flex; color: var(--md-on-surface-variant); }
+.text-preview .tp-body {
+  margin: 0; padding: 14px 16px; overflow: auto; flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.55; color: var(--md-on-surface);
+  white-space: pre-wrap; word-break: break-all; user-select: text;
+}
+
+/* ---- 密码重置站内通知横幅（v1.4） ---- */
+.reset-notice {
+  margin: 8px 16px; padding: 10px 14px; border-radius: 12px; font-size: 13px;
+  background: #fdeceb; color: #b3261e; display: flex; align-items: center; gap: 8px;
+}
