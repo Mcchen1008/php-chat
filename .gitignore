@@ -13,4 +13,8 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
-uploads/
+# 上传目录：内容不入库，但保留 uploads/data/.htaccess（Apache 防直出配置）
+uploads/*
+!uploads/data/
+uploads/data/*
+!uploads/data/.htaccess

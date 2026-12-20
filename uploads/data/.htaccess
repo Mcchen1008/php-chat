@@ -1,0 +1,11 @@
+# 用户上传数据目录（Apache）：
+#   一律拒绝直接访问 —— 上传、下载、预览全部走鉴权接口（api.php?route=files/...），
+#   防止裸目录访问与未登录下载；同时关闭该目录的脚本解析（.js 可传但绝不执行）
+Require all denied
+
+<IfModule mod_php.c>
+  php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+  php_flag engine off
+</IfModule>

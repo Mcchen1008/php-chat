@@ -4,3 +4,8 @@ RewriteEngine On
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.php [QSA,L]
+
+# v1.4：敏感文件不直出（config.php 含数据库凭据，install.lock 暴露环境信息）
+<FilesMatch "^(config\.php|install\.lock)$">
+  Require all denied
+</FilesMatch>

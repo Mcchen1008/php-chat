@@ -18,6 +18,7 @@ require_once __DIR__ . '/AppException.php';
 require_once __DIR__ . '/Validator.php';
 require_once __DIR__ . '/Auth.php';
 require_once __DIR__ . '/Install.php';
+require_once __DIR__ . '/OpLog.php';
 require_once __DIR__ . '/Messaging/MessagePublisherInterface.php';
 require_once __DIR__ . '/Messaging/NullPublisher.php';
 require_once __DIR__ . '/Messaging/PublisherFactory.php';

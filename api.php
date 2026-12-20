@@ -472,9 +472,10 @@ try {
     }
 
     // ==================== 系统设置（公开读取） ====================
-    // 站点名称/Logo/浏览器图标：无需登录（登录页也要展示品牌）
+    // 站点品牌与前端交互所需的 P0 配置子集：无需登录（登录页也要展示品牌并判断
+    // 注册模式 / 找回入口 / 实时开关等）；其余配置项不下发
     if ($route === 'settings/public' && $method === 'GET') {
-        Response::ok(['settings' => SettingRepository::all()]);
+        Response::ok(['settings' => SettingRepository::public()]);
     }
 
     // ==================== 图片上传（品牌/群头像） ====================
@@ -770,6 +771,7 @@ try {
 
     if ($route === 'admin/settings' && $method === 'PUT') {
         Auth::requireAdmin();
+        $meAdmin = Auth::user();
         $values = [];
         if (array_key_exists('site_name', $in)) {
             $name = trim((string)$in['site_name']);
@@ -791,11 +793,105 @@ try {
             // v1.3：伪静态开关（'1' / '0'；两种 URL 形式服务端始终同时可用）
             $values['rewrite_enabled'] = ((string)$in['rewrite_enabled'] === '1') ? '1' : '0';
         }
+
+        // ---------- v1.4 P0 配置项（按模块分组校验；默认值偏安全） ----------
+        // 开关类：仅接受 '1'/'0'
+        foreach ([
+            'friends.allow_delete' => '允许用户删除好友',
+            'account.allow_change_password' => '允许用户自助修改密码',
+            'msg.allow_delete_overtime' => '超时后允许删除消息',
+            'upload.enabled' => '允许上传图片与文件',
+            'upload.allow_js' => '允许上传 .js 文件',
+            'recover.enabled' => '找回密码（Beta）',
+            'recover.force_logout' => '重置后强制重新登录',
+            'recover.log_enabled' => '记录密码重置日志',
+            'recover.notify_user' => '重置后站内通知用户',
+            'realtime.enabled' => '实时推送长连接',
+        ] as $key => $label) {
+            if (array_key_exists($key, $in)) {
+                $values[$key] = ((string)$in[$key] === '1') ? '1' : '0';
+            }
+        }
+
+        // 整数类：范围校验
+        foreach ([
+            ['register.invite_uses', 1, 1000, '邀请码可使用次数需在 1 - 1000 之间'],
+            ['register.invite_days', 1, 365, '邀请码有效期需在 1 - 365 天之间'],
+            ['msg.recall_window', 0, 86400, '撤回时间窗口需在 0 - 86400 秒之间'],
+            ['upload.max_size_mb', 1, 100, '单文件大小上限需在 1 - 100 MB 之间'],
+            ['recover.rate_limit', 1, 100, '找回尝试限流阈值需在 1 - 100 之间'],
+            ['realtime.poll_interval', 1, 60, '轮询间隔需在 1 - 60 秒之间'],
+        ] as [$key, $min, $max, $msg]) {
+            if (array_key_exists($key, $in)) {
+                $v = filter_var($in[$key], FILTER_VALIDATE_INT);
+                if ($v === false || $v < $min || $v > $max) {
+                    throw AppException::validation($msg);
+                }
+                $values[$key] = (string)$v;
+            }
+        }
+
+        // 枚举类：注册模式
+        if (array_key_exists('register.mode', $in)) {
+            $mode = (string)$in['register.mode'];
+            if (!in_array($mode, ['off', 'invite', 'open'], true)) {
+                throw AppException::validation('注册模式仅支持 off / invite / open');
+            }
+            $values['register.mode'] = $mode;
+        }
+
+        // 白名单类：上传扩展名（小写、去重、仅字母数字）
+        if (array_key_exists('upload.ext_whitelist', $in)) {
+            $raw = trim((string)$in['upload.ext_whitelist']);
+            $parts = array_values(array_unique(array_filter(array_map(
+                fn($p) => strtolower(preg_replace('/[^a-z0-9]/i', '', trim($p))),
+                explode(',', $raw)
+            ), fn($p) => $p !== '')));
+            if ($parts !== [] && count($parts) > 60) {
+                throw AppException::validation('扩展名白名单最多 60 项');
+            }
+            $values['upload.ext_whitelist'] = $parts === [] ? '' : implode(',', $parts);
+        }
+
+        // 高风险：开启找回密码必须带 confirm=1（后台弹风险确认框后传入）
+        if (($values['recover.enabled'] ?? null) === '1'
+            && SettingRepository::get('recover.enabled') !== '1'
+            && (string)($in['confirm'] ?? '') !== '1') {
+            throw AppException::validation('开启找回密码为高风险操作，请先阅读风险提示并确认');
+        }
+
         if ($values === []) {
             throw AppException::validation('没有需要保存的设置');
         }
+
+        // 配置变更写入操作日志（键: 旧值→新值）
+        $before = SettingRepository::all();
+        $changes = [];
+        foreach ($values as $k => $v) {
+            if (($before[$k] ?? '') !== (string)$v) {
+                $changes[] = $k . ': ' . ($before[$k] === '' ? '(空)' : $before[$k]) . ' → ' . ($v === '' ? '(空)' : $v);
+            }
+        }
         SettingRepository::save($values);
+        if ($changes !== []) {
+            OpLog::write(
+                'settings.update',
+                mb_substr(implode(',', array_keys($values)), 0, 120),
+                implode("\n", $changes),
+                (int)$meAdmin['id'],
+                (string)$meAdmin['username']
+            );
+        }
         Response::ok(['settings' => SettingRepository::all()], '设置已保存，刷新页面生效');
+    }
+
+    // ==================== 管理员 · 操作日志（v1.4） ====================
+    if ($route === 'admin/logs' && $method === 'GET') {
+        Auth::requireAdmin();
+        $action = trim((string)($_GET['action'] ?? ''));
+        $beforeId = q('before_id') ?? 0;
+        $limit = min(max(q('limit', 100) ?? 100, 1), 200);
+        Response::ok(['list' => OpLog::list($action, (int)$beforeId, $limit)]);
     }
 
     // ==================== 管理员 · 消息审核（v1.3） ====================
