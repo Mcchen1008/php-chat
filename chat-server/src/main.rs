@@ -107,9 +107,9 @@ async fn main() {
     });
 
     // ---------- WS 服务（对外；Nginx /ws/ 反代或直连） ----------
+    let ws_bind = cfg.ws_bind.clone();
     let ws_state = Arc::new(ws::WsState { pool, cfg, clients: ws_clients });
     let ws_router = ws::router(ws_state);
-    let ws_bind = cfg.ws_bind.clone();
     let listener = tokio::net::TcpListener::bind(&ws_bind).await.expect("bind ws port");
     info!(bind = %ws_bind, "ws listening");
 
