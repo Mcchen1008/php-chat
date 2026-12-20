@@ -275,11 +275,23 @@ final class MailManager
         ];
     }
 
-    /** 变量替换（{{var}}；变量值统一 HTML 转义，模板主体由管理员编辑视为可信） */
+    /** 变量替换（{{var}}；变量值统一 HTML 转义，模板主体由管理员编辑视为可信）。
+     *  raw_ 前缀变量（{{raw_link_block}}）不转义——仅用于邮件正文内拼接链接等受控 HTML，
+     *  取值优先 vars['raw_x']（约定不转义来源），退化 vars['x']。 */
     public static function render(string $tpl, array $vars): string
     {
-        $rendered = preg_replace_callback('/\{\{([a-z_]+)\}\}/i', function ($m) use ($vars) {
-            $key = strtolower($m[1]);
+        $rendered = preg_replace_callback('/\{\{(raw_)?([a-z_]+)\}\}/i', function ($m) use ($vars) {
+            $raw = $m[1] !== '';
+            $key = strtolower($m[2]);
+            if ($raw) {
+                if (array_key_exists('raw_' . $key, $vars)) {
+                    return (string)$vars['raw_' . $key];   // 受控 HTML，不转义
+                }
+                if (array_key_exists($key, $vars)) {
+                    return (string)$vars[$key];
+                }
+                return $m[0];
+            }
             if (!array_key_exists($key, $vars)) {
                 return $m[0];   // 未知变量原样保留（便于排查模板配置错误）
             }

@@ -105,6 +105,8 @@ final class Auth
             self::logout();
             throw AppException::unauthorized('密码已修改，请重新登录');
         }
+        // v1.5：节流更新活跃时间（离线消息邮件聚合窗口判断用）
+        UserRepository::touchLastSeen((int)$u['id']);
         return $u;
     }
 

@@ -90,6 +90,152 @@ function resolveMessageContent(array $in): array
     return [$content, $msgType, $attId];
 }
 
+/** 注册是否需要邮箱验证（v1.5：off 不验证 / on 强制 / follow 开放注册时强制） */
+function self_register_email_verify_required(string $mode): bool
+{
+    $v = SettingRepository::get('register.email_verify');
+    if ($mode !== 'invite' && $mode !== 'open') {
+        return false;
+    }
+    if ($v === 'on') {
+        return true;
+    }
+    if ($v === 'follow') {
+        return $mode === 'open';
+    }
+    return false;
+}
+
+/** 发送注册验证邮件（返回脱敏邮箱供前端展示）；未配置邮件时抛明确错误 */
+function self_send_register_code(array $user): array
+{
+    if (!MailManager::mailReady()) {
+        throw AppException::server(MailManager::unconfiguredMessage());
+    }
+    $method = SettingRepository::get('register.verify_method') === 'link' ? 'link' : 'code';
+    $issued = EmailVerification::issue(EmailVerification::PURPOSE_REGISTER, (string)$user['email'], (int)$user['id'], $method);
+    $link = '';
+    $linkBlock = '';
+    if ($method === 'link') {
+        $siteUrl = rtrim(SettingRepository::get('site.url'), '/');
+        if ($siteUrl !== '') {
+            $link = $siteUrl . '/index.php?page=verify&userid=' . rawurlencode((string)$user['userid']) . '&code=' . $issued['code'];
+            $linkBlock = '<p>或点击链接完成激活：<a href="' . htmlspecialchars($link, ENT_QUOTES) . '">' . htmlspecialchars($link, ENT_QUOTES) . '</a></p>';
+        }
+    }
+    MailManager::sendTemplate('register_verify', (string)$user['email'], [
+        'username' => (string)$user['username'],
+        'code' => $issued['code'],
+        'minutes' => (string)$issued['minutes'],
+        'link' => $link,
+        'link_block' => $linkBlock,
+        'raw_link_block' => $linkBlock,
+    ], ['skip_rate_limit' => true]);
+    return [
+        'verify_required' => true,
+        'method' => $issued['method'],
+        'email_masked' => self_mask_email((string)$user['email']),
+        'userid' => (string)$user['userid'],
+    ];
+}
+
+/** 邮箱脱敏（a**b@example.com） */
+function self_mask_email(string $email): string
+{
+    $at = strpos($email, '@');
+    if ($at === false || $at <= 1) {
+        return $email;
+    }
+    $local = substr($email, 0, $at);
+    $masked = substr($local, 0, 1) . str_repeat('*', max(1, strlen($local) - 2)) . substr($local, -1);
+    return $masked . substr($email, $at);
+}
+
+/** 注册邮箱验证 restrict 策略：未验证用户限制发消息（v1.5） */
+function self_guard_email_verified(array $me): void
+{
+    if ((int)$me['email_verified'] === 0
+        && self_register_email_verify_required(SettingRepository::get('register.mode'))
+        && SettingRepository::get('register.unverified_policy') === 'restrict') {
+        throw AppException::forbidden('请先完成邮箱验证再发送消息（查看注册邮箱中的验证码）');
+    }
+}
+
+/** 离线消息邮件提醒检查（v1.5：注册消息发送后调用；开关默认关闭） */
+function self_maybe_offline_notify(array $receiver): void
+{
+    if (!SettingRepository::flag('mail.offline.enabled')) {
+        return;
+    }
+    $tpl = MailManager::template('offline_message');
+    if (!$tpl['enabled']) {
+        return;
+    }
+    if ((int)$receiver['is_banned'] === 1) {
+        return;
+    }
+    // 聚合窗口：接收者最近活跃时间在窗口内 → 不发（用户可能在线）
+    $window = max(1, SettingRepository::int('mail.offline.window_minutes'));
+    $lastSeen = $receiver['last_seen_at'];
+    if ($lastSeen !== null && strtotime((string)$lastSeen) > time() - $window * 60) {
+        return;
+    }
+    // 最小间隔：同用户两次提醒之间的最小间隔（聚合，不每条一封）
+    $minInterval = max(1, SettingRepository::int('mail.offline.min_interval_minutes'));
+    $stmt = Db::pdo()->prepare(
+        "SELECT COUNT(*) FROM mail_logs WHERE to_email = ? AND template = 'offline_message' AND status = 'success' AND created_at > NOW() - INTERVAL ? MINUTE"
+    );
+    $stmt->execute([(string)$receiver['email'], $minInterval]);
+    if ((int)$stmt->fetchColumn() > 0) {
+        return;
+    }
+    // 未读数（脱敏摘要：只报数量，不含内容）
+    $stmt = Db::pdo()->prepare(
+        'SELECT COUNT(*) FROM messages WHERE receiver_id = ? AND is_read = 0 AND is_deleted = 0 AND is_recalled = 0 AND receiver_deleted = 0'
+    );
+    $stmt->execute([(int)$receiver['id']]);
+    $count = (int)$stmt->fetchColumn();
+    if ($count <= 0) {
+        return;
+    }
+    // 发送放在 shutdown（响应先返回，不阻塞发送方）；失败仅记日志
+    $email = (string)$receiver['email'];
+    $username = (string)$receiver['username'];
+    register_shutdown_function(function () use ($email, $username, $count) {
+        try {
+            MailManager::sendTemplate('offline_message', $email, [
+                'username' => $username,
+                'count' => $count,
+                'summary' => '（消息内容已隐藏，登录查看）',
+            ], ['skip_rate_limit' => true]);
+        } catch (Throwable $e) {
+            error_log('[mail] offline notify failed: ' . $e->getMessage());
+        }
+    });
+}
+
+/** 发送「密码被重置」通知邮件（模板启停由后台控制；失败静默） */
+function self_send_reset_notify(array $user): void
+{
+    $tpl = MailManager::template('password_reset_notify');
+    if (!$tpl['enabled'] || !MailManager::mailReady()) {
+        return;
+    }
+    $email = (string)$user['email'];
+    $username = (string)$user['username'];
+    $time = date('Y-m-d H:i:s');
+    register_shutdown_function(function () use ($email, $username, $time) {
+        try {
+            MailManager::sendTemplate('password_reset_notify', $email, [
+                'username' => $username,
+                'time' => $time,
+            ], ['skip_rate_limit' => true]);
+        } catch (Throwable $e) {
+            error_log('[mail] reset notify failed: ' . $e->getMessage());
+        }
+    });
+}
+
 // ---------- 3. 路由分发 ----------
 try {
     // ==================== 认证 ====================
@@ -108,6 +254,18 @@ try {
         if ((int)$user['is_banned'] === 1) {
             throw AppException::banned();           // 封禁用户禁止登录
         }
+        // v1.5：注册邮箱验证未激活账号的门控（register.unverified_policy）
+        if ((int)$user['email_verified'] === 0
+            && self_register_email_verify_required(SettingRepository::get('register.mode'))) {
+            if (SettingRepository::get('register.unverified_policy') === 'restrict') {
+                // 限制发消息策略：允许登录（前端提示先验证）
+                Auth::login($user);
+                $data = ['user' => UserRepository::toPublic($user), 'email_verify_required' => true];
+                Response::ok($data, '登录成功，但账号尚未完成邮箱验证，发送消息受限');
+            }
+            // pending（默认）：未激活不能登录
+            throw AppException::forbidden('账号尚未激活：请查收验证邮件并输入验证码完成激活');
+        }
         Auth::login($user);
         Response::ok(['user' => UserRepository::toPublic($user)], '登录成功');
     }
@@ -122,9 +280,13 @@ try {
     // 邀请码一码有次数限制与有效期限制，可多次使用，用完或过期失效。
     // 注册成功自动登录；默认好友/默认群为后续扩展，本版不接入。
     if ($route === 'auth/register/mode' && $method === 'GET') {
-        // 公开：登录页据此显示/隐藏注册入口
+        // 公开：登录页据此显示/隐藏注册入口与邮箱验证要求
         $mode = SettingRepository::get('register.mode');
-        Response::ok(['mode' => $mode, 'invite_required' => $mode === 'invite']);
+        Response::ok([
+            'mode' => $mode,
+            'invite_required' => $mode === 'invite',
+            'email_verify' => self_register_email_verify_required($mode),
+        ]);
     }
 
     if ($route === 'auth/register' && $method === 'POST') {
@@ -145,6 +307,9 @@ try {
             throw AppException::conflict('邮箱已被使用');
         }
 
+        // v1.5：注册邮箱验证（off 不验证 / on 强制 / follow 开放注册时强制）
+        $needVerify = self_register_email_verify_required($mode);
+
         $pdo = Db::pdo();
         $pdo->beginTransaction();
         try {
@@ -156,12 +321,14 @@ try {
                 // 事务内锁定校验并消费（次数/有效期），注册失败自动回滚不扣次数
                 InviteRepository::consumeInTransaction($pdo, $code);
             }
+            // 需要邮箱验证时先建未激活账号（email_verified=0），验证通过才激活
             $user = UserRepository::create(
                 $userid,
                 $username,
                 $email,
                 password_hash($password, PASSWORD_DEFAULT),
-                'user'
+                'user',
+                $needVerify ? 0 : 1
             );
             $pdo->commit();
         } catch (Throwable $e) {
@@ -171,8 +338,56 @@ try {
             throw $e;
         }
 
+        if ($needVerify) {
+            // 发送验证码（邮件未配置时给出明确提示，不静默失败）
+            $data = self_send_register_code($user);
+            Response::ok($data, '注册成功，请查收验证邮件完成激活');
+        }
+
+        // 欢迎邮件（模板启停由后台控制；失败不影响注册）
+        try {
+            MailManager::sendTemplate('register_welcome', $email, ['username' => $username], ['skip_rate_limit' => true]);
+        } catch (Throwable $e) { /* 欢迎邮件失败不阻塞注册 */ }
+
         Auth::login($user);   // 注册成功自动登录
         Response::ok(['user' => UserRepository::toPublic($user)], '注册成功，已自动登录');
+    }
+
+    // 注册邮箱验证：校验验证码并激活账号（v1.5）
+    if ($route === 'auth/register/verify' && $method === 'POST') {
+        $userid = Validator::userid($in, 'userid', '用户ID');
+        $code   = trim((string)($in['code'] ?? ''));
+        $user = UserRepository::findByLogin($userid);
+        if ($user === null) {
+            throw AppException::userNotFound();
+        }
+        if ((int)$user['email_verified'] === 1) {
+            Auth::login($user);
+            Response::ok(['user' => UserRepository::toPublic($user)], '账号已激活');
+        }
+        EmailVerification::verify(EmailVerification::PURPOSE_REGISTER, (string)$user['email'], $code);
+        UserRepository::setEmailVerified((int)$user['id'], 1);
+        OpLog::write('account.email_verified', (string)$user['userid'], '注册邮箱验证通过，账号激活', (int)$user['id'], (string)$user['username']);
+        try {
+            MailManager::sendTemplate('register_welcome', (string)$user['email'], ['username' => (string)$user['username']], ['skip_rate_limit' => true]);
+        } catch (Throwable $e) { /* 欢迎邮件失败不阻塞激活 */ }
+        $user = UserRepository::findById((int)$user['id']);
+        Auth::login($user);
+        Response::ok(['user' => UserRepository::toPublic($user)], '邮箱验证通过，账号已激活');
+    }
+
+    // 注册邮箱验证：重发验证码（限流在 EmailVerification::issue 内）
+    if ($route === 'auth/register/resend' && $method === 'POST') {
+        $userid = Validator::userid($in, 'userid', '用户ID');
+        $user = UserRepository::findByLogin($userid);
+        if ($user === null) {
+            throw AppException::userNotFound();
+        }
+        if ((int)$user['email_verified'] === 1) {
+            Response::ok(null, '账号已激活，无需验证');
+        }
+        $data = self_send_register_code($user);
+        Response::ok($data, '验证邮件已重新发送');
     }
 
     if ($route === 'auth/me' && $method === 'GET') {
@@ -206,6 +421,24 @@ try {
     // ==================== 自助修改密码（v1.4） ====================
     // 流程：验证旧密码 → 设置新密码；成功后当前登录状态不保留（旧会话全部失效），
     // 客户端强制重新登录。后台可配置关闭（settings: account.allow_change_password，默认开启）。
+    // 改密邮箱验证码发送（v1.5：改密邮箱验证开启时先发码再改密）
+    if ($route === 'account/password/email-code' && $method === 'POST') {
+        $me = Auth::requireUser();
+        if (!SettingRepository::flag('account.change_password_email_verify')) {
+            throw AppException::forbidden('当前未开启改密邮箱验证');
+        }
+        if (!MailManager::mailReady()) {
+            throw AppException::server(MailManager::unconfiguredMessage());
+        }
+        $issued = EmailVerification::issue(EmailVerification::PURPOSE_PASSWORD_CHANGE, (string)$me['email'], (int)$me['id'], 'code');
+        MailManager::sendTemplate('password_change_verify', (string)$me['email'], [
+            'username' => (string)$me['username'],
+            'code' => $issued['code'],
+            'minutes' => (string)$issued['minutes'],
+        ], ['skip_rate_limit' => true]);
+        Response::ok(['email_masked' => self_mask_email((string)$me['email']), 'minutes' => $issued['minutes']], '验证邮件已发送');
+    }
+
     if ($route === 'account/password' && $method === 'POST') {
         $me = Auth::requireUser();
         if (!SettingRepository::flag('account.allow_change_password')) {
@@ -218,6 +451,13 @@ try {
         }
         if (!password_verify($old, $me['password_hash'])) {
             throw AppException::validation('旧密码不正确');
+        }
+        // v1.5：改密邮箱验证（开启时需先获取并提交邮箱验证码）
+        if (SettingRepository::flag('account.change_password_email_verify')) {
+            if (!MailManager::mailReady()) {
+                throw AppException::server(MailManager::unconfiguredMessage());
+            }
+            EmailVerification::verify(EmailVerification::PURPOSE_PASSWORD_CHANGE, (string)$me['email'], trim((string)($in['email_code'] ?? '')));
         }
         UserRepository::updatePassword((int)$me['id'], password_hash($new, PASSWORD_DEFAULT));
         OpLog::write('account.change_password', (string)$me['userid'], '用户自助修改密码，旧会话已失效', (int)$me['id'], (string)$me['username']);
@@ -237,17 +477,97 @@ try {
     // 注意：本流程为 Beta 简化版——开启后输入用户名/邮箱即可直接设置新密码（无邮箱验证），
     // 不建议开启，等邮箱系统接入后替换为「邮件重置 token + 过期 + 一次性」标准流程。
     if ($route === 'recover/status' && $method === 'GET') {
+        $emailReset = SettingRepository::flag('recover.email_reset') && SettingRepository::flag('recover.enabled');
         Response::ok([
             'enabled' => SettingRepository::flag('recover.enabled'),
-            'beta'    => true,
+            'beta'    => !$emailReset,   // 邮件流程转正后不再标 Beta；直接改密式仍为 Beta
+            'email_reset' => $emailReset,
         ]);
     }
 
-    // 直接改密式找回（限流 + 日志 + 强制重登 + 可选站内通知）。
+    // 邮件重置：第一步——请求重置（防枚举：无论账号是否存在都返回同一提示）
+    if ($route === 'recover/password/request' && $method === 'POST') {
+        if (!SettingRepository::flag('recover.enabled')) {
+            throw AppException::forbidden('找回密码功能未开启，请联系管理员');
+        }
+        if (!SettingRepository::flag('recover.email_reset')) {
+            throw AppException::forbidden('当前未开启邮件重置流程');
+        }
+        if (!MailManager::mailReady()) {
+            throw AppException::server(MailManager::unconfiguredMessage());
+        }
+        $login = Validator::str($in, 'login', 1, 120, '用户ID或邮箱');
+        $ip    = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        // 限流（与直接改密式同一套 recover_attempts：IP + 账号双维度）
+        $threshold = max(1, SettingRepository::int('recover.rate_limit'));
+        $stmt = Db::pdo()->prepare(
+            'SELECT COUNT(*) FROM recover_attempts WHERE (ip = ? OR login = ?) AND created_at > NOW() - INTERVAL 15 MINUTE'
+        );
+        $stmt->execute([$ip, $login]);
+        if ((int)$stmt->fetchColumn() >= $threshold) {
+            OpLog::write('recover.attempt', mb_substr($login, 0, 120), '邮件重置请求过于频繁被拒绝', null, '');
+            throw AppException::forbidden('尝试次数过于频繁，请 15 分钟后再试');
+        }
+        Db::pdo()->prepare('INSERT INTO recover_attempts (ip, login) VALUES (?, ?)')
+            ->execute([substr($ip, 0, 45), mb_substr($login, 0, 120)]);
+
+        $user = UserRepository::findByLogin($login);
+        if ($user !== null && (int)$user['is_banned'] === 0) {
+            // 签发一次性令牌（code=6 位验证码；同时支持邮件链接方式）
+            $issued = EmailVerification::issue(EmailVerification::PURPOSE_PASSWORD_RESET, (string)$user['email'], (int)$user['id'], 'code');
+            $siteUrl = rtrim(SettingRepository::get('site.url'), '/');
+            $link = $siteUrl !== ''
+                ? $siteUrl . '/index.php?page=login&recover=' . rawurlencode((string)$user['userid']) . '&code=' . $issued['code']
+                : '';
+            $linkBlock = $link !== '' ? '<p>或点击链接直接重置：<a href="' . htmlspecialchars($link, ENT_QUOTES) . '">' . htmlspecialchars($link, ENT_QUOTES) . '</a></p>' : '';
+            MailManager::sendTemplate('password_reset', (string)$user['email'], [
+                'login' => (string)$user['userid'],
+                'code' => $issued['code'],
+                'minutes' => (string)$issued['minutes'],
+                'link' => $link,
+                'raw_link_block' => $linkBlock,
+            ], ['skip_rate_limit' => true]);
+        }
+        // 防枚举：账号不存在时同样返回成功语义
+        Response::ok(['email_masked' => $user !== null ? self_mask_email((string)$user['email']) : ''], '如果该账号存在，重置验证邮件已发送，请查收');
+    }
+
+    // 邮件重置：第二步——验证码 + 新密码（一次性令牌，用过即废）
+    if ($route === 'recover/password/confirm' && $method === 'POST') {
+        if (!SettingRepository::flag('recover.enabled') || !SettingRepository::flag('recover.email_reset')) {
+            throw AppException::forbidden('当前未开启邮件重置流程');
+        }
+        $login = Validator::str($in, 'login', 1, 120, '用户ID或邮箱');
+        $code  = trim((string)($in['code'] ?? ''));
+        $new   = Validator::password($in, 'new_password', '新密码');
+        $user  = UserRepository::findByLogin($login);
+        if ($user === null) {
+            throw AppException::validation('验证码不正确或已过期');
+        }
+        EmailVerification::verify(EmailVerification::PURPOSE_PASSWORD_RESET, (string)$user['email'], $code);
+        if ((int)$user['is_banned'] === 1) {
+            throw AppException::banned();
+        }
+        // 重置 + 强制重登 + 通知
+        $forceLogout = SettingRepository::flag('recover.force_logout');
+        $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        UserRepository::updatePassword((int)$user['id'], password_hash($new, PASSWORD_DEFAULT), date('Y-m-d H:i:s'));
+        if (SettingRepository::flag('recover.log_enabled')) {
+            OpLog::write('recover.reset', (string)$user['userid'], "通过邮件重置流程修改密码（IP {$clientIp}）" . ($forceLogout ? '；已强制该账号重新登录' : ''), null, '');
+        }
+        self_send_reset_notify($user);
+        Response::ok(null, '密码已重置，请使用新密码登录');
+    }
+
+    // 直接改密式找回（Beta 流程，recover.email_reset=0 时使用；限流 + 日志 + 强制重登 + 可选站内通知）。
     // 关闭时接口直接拒绝（403），前端入口同时隐藏。
     if ($route === 'recover/password' && $method === 'POST') {
         if (!SettingRepository::flag('recover.enabled')) {
             throw AppException::forbidden('找回密码功能未开启，请联系管理员');
+        }
+        // v1.5：邮件流程开启后，直接改密式（Beta）入口关闭，统一走邮件重置
+        if (SettingRepository::flag('recover.email_reset')) {
+            throw AppException::validation('已开启邮件重置流程，请使用「发送重置邮件 → 输入验证码」方式找回');
         }
         $login = Validator::str($in, 'login', 1, 120, '用户ID或邮箱');
         $new   = Validator::password($in, 'new_password', '新密码');
@@ -281,6 +601,7 @@ try {
         // 直接改密 + 强制重登（pwd_version +1 全端旧会话失效）
         $forceLogout = SettingRepository::flag('recover.force_logout');
         UserRepository::updatePassword((int)$user['id'], password_hash($new, PASSWORD_DEFAULT), date('Y-m-d H:i:s'));
+        self_send_reset_notify($user);   // v1.5：密码被重置通知邮件（模板启停由后台控制）
 
         // 操作日志：谁在什么时候给哪个账号重置了密码（recover.log_enabled 控制）
         if (SettingRepository::flag('recover.log_enabled')) {
@@ -552,6 +873,8 @@ try {
     if ($route === 'messages' && $method === 'POST') {
         $me     = Auth::requireUser();
         $meId   = (int)$me['id'];
+        // v1.5：注册邮箱验证 restrict 策略——未验证用户限制发消息
+        self_guard_email_verified($me);
         $peerId = Validator::int($in, 'peer_id', '接收者ID');
 
         // v1.4：附件消息（attachment_id 可选）。带附件时 content 可空（占位文本由服务端补齐）；
@@ -580,6 +903,8 @@ try {
             : null;
 
         $msg = MessageRepository::create($meId, $peerId, $content, $clientMsgId, $msgType, $attachmentId);
+        // v1.5：离线消息邮件提醒（默认关闭；聚合窗口 + 脱敏摘要；接收方判定在函数内）
+        self_maybe_offline_notify($peer);
         Response::ok(['message' => $msg]);
     }
 
@@ -732,6 +1057,7 @@ try {
         if ($pwdReset) {
             // v1.4：管理员重置密码 → pwd_version +1 使该账号所有旧会话失效，并写操作日志
             UserRepository::bumpPwdVersion($id, date('Y-m-d H:i:s'));
+            self_send_reset_notify($u);   // v1.5：密码被重置通知邮件
             OpLog::write(
                 'admin.reset_password',
                 (string)($u['userid'] ?? ('#' . $id)),
@@ -1215,6 +1541,7 @@ try {
         foreach ([
             'friends.allow_delete' => '允许用户删除好友',
             'account.allow_change_password' => '允许用户自助修改密码',
+            'account.change_password_email_verify' => '改密邮箱验证',
             'msg.allow_delete_overtime' => '超时后允许删除消息',
             'upload.enabled' => '允许上传图片与文件',
             'upload.allow_js' => '允许上传 .js 文件',
@@ -1222,7 +1549,11 @@ try {
             'recover.force_logout' => '重置后强制重新登录',
             'recover.log_enabled' => '记录密码重置日志',
             'recover.notify_user' => '重置后站内通知用户',
+            'recover.email_reset' => '找回密码邮件重置',
             'realtime.enabled' => '实时推送长连接',
+            'mail.global_enabled' => '邮件功能总开关',
+            'mail.log_enabled' => '邮件发送日志',
+            'mail.offline.enabled' => '离线消息邮件提醒',
         ] as $key => $label) {
             if (array_key_exists($key, $in)) {
                 $values[$key] = ((string)$in[$key] === '1') ? '1' : '0';
@@ -1237,6 +1568,15 @@ try {
             ['upload.max_size_mb', 1, 100, '单文件大小上限需在 1 - 100 MB 之间'],
             ['recover.rate_limit', 1, 100, '找回尝试限流阈值需在 1 - 100 之间'],
             ['realtime.poll_interval', 1, 60, '轮询间隔需在 1 - 60 秒之间'],
+            ['mail.smtp.port', 1, 65535, 'SMTP 端口需在 1 - 65535 之间'],
+            ['mail.smtp.timeout', 3, 60, 'SMTP 超时需在 3 - 60 秒之间'],
+            ['mail.rate_limit', 1, 1000, '同邮箱每小时发信上限需在 1 - 1000 之间'],
+            ['mail.offline.window_minutes', 1, 1440, '离线判定窗口需在 1 - 1440 分钟之间'],
+            ['mail.offline.min_interval_minutes', 1, 1440, '提醒最小间隔需在 1 - 1440 分钟之间'],
+            ['register.verify_valid_minutes', 1, 1440, '注册验证码有效期需在 1 - 1440 分钟之间'],
+            ['account.change_password_valid_minutes', 1, 1440, '改密验证码有效期需在 1 - 1440 分钟之间'],
+            ['recover.token_valid_minutes', 1, 1440, '找回密码验证码有效期需在 1 - 1440 分钟之间'],
+            ['verify.fail_lock', 1, 20, '验证码失败锁定阈值需在 1 - 20 之间'],
         ] as [$key, $min, $max, $msg]) {
             if (array_key_exists($key, $in)) {
                 $v = filter_var($in[$key], FILTER_VALIDATE_INT);
@@ -1247,13 +1587,90 @@ try {
             }
         }
 
-        // 枚举类：注册模式
-        if (array_key_exists('register.mode', $in)) {
-            $mode = (string)$in['register.mode'];
-            if (!in_array($mode, ['off', 'invite', 'open'], true)) {
-                throw AppException::validation('注册模式仅支持 off / invite / open');
+        // 枚举类：注册模式 / 验证相关 / 通道与后端
+        $enums = [
+            ['register.mode', ['off', 'invite', 'open'], '注册模式仅支持 off / invite / open'],
+            ['register.email_verify', ['off', 'on', 'follow'], '注册邮箱验证仅支持 off / on / follow'],
+            ['register.verify_method', ['code', 'link'], '验证方式仅支持 code / link'],
+            ['register.unverified_policy', ['pending', 'restrict'], '未验证策略仅支持 pending / restrict'],
+            ['mail.channel', ['direct', 'chatserver'], '发信通道仅支持 direct / chatserver'],
+            ['mail.smtp.encryption', ['none', 'tls', 'ssl'], 'SMTP 加密仅支持 none / tls / ssl'],
+            ['realtime.ws_backend', ['builtin', 'chatserver'], 'WS 后端仅支持 builtin / chatserver'],
+        ];
+        foreach ($enums as [$key, $allowed, $msg]) {
+            if (array_key_exists($key, $in)) {
+                $v = (string)$in[$key];
+                if (!in_array($v, $allowed, true)) {
+                    throw AppException::validation($msg);
+                }
+                $values[$key] = $v;
             }
-            $values['register.mode'] = $mode;
+        }
+
+        // 文本类：长度与格式约束
+        foreach ([
+            ['site.url', 255, '站点地址过长'],
+            ['mail.smtp.host', 120, 'SMTP 主机过长'],
+            ['mail.smtp.username', 120, 'SMTP 用户名过长'],
+            ['mail.smtp.password', 128, 'SMTP 密码过长'],
+            ['mail.smtp.from_email', 120, '发件人邮箱过长'],
+            ['mail.smtp.from_name', 50, '发件人名称过长'],
+            ['chatserver.base_url', 255, 'chat-server 地址过长'],
+            ['chatserver.internal_key', 128, 'chat-server 内部 key 过长'],
+        ] as [$key, $maxLen, $msg]) {
+            if (array_key_exists($key, $in)) {
+                $v = trim((string)$in[$key]);
+                if (mb_strlen($v) > $maxLen) {
+                    throw AppException::validation($msg);
+                }
+                $values[$key] = $v;
+            }
+        }
+        if (array_key_exists('mail.smtp.from_email', $in) && $values['mail.smtp.from_email'] !== ''
+            && !filter_var($values['mail.smtp.from_email'], FILTER_VALIDATE_EMAIL)) {
+            throw AppException::validation('发件人邮箱格式不正确');
+        }
+        if (array_key_exists('chatserver.base_url', $in) && $values['chatserver.base_url'] !== ''
+            && !preg_match('#^https?://#i', $values['chatserver.base_url'])) {
+            throw AppException::validation('chat-server 地址需以 http:// 或 https:// 开头');
+        }
+
+        // 通道为 chatserver 时必须已配置地址
+        if (($values['mail.channel'] ?? null) === 'chatserver') {
+            $base = $values['chatserver.base_url'] ?? SettingRepository::get('chatserver.base_url');
+            if ($base === '') {
+                throw AppException::validation('请先填写 chat-server 地址并测试连通，再切换代发通道');
+            }
+        }
+        // WS 后端为 chatserver 时同理
+        if (($values['realtime.ws_backend'] ?? null) === 'chatserver') {
+            $base = $values['chatserver.base_url'] ?? SettingRepository::get('chatserver.base_url');
+            if ($base === '') {
+                throw AppException::validation('请先填写 chat-server 地址并测试连通，再切换 WS 后端');
+            }
+        }
+        // 邮件重置开启时需要邮件通道就绪（否则用户无法收到邮件，给出明确拒绝）
+        if (($values['recover.email_reset'] ?? null) === '1'
+            && SettingRepository::get('mail.smtp.host') === '' && SettingRepository::get('chatserver.base_url') === '') {
+            throw AppException::validation('请先配置邮件通道（SMTP 或 chat-server），再开启邮件重置流程');
+        }
+
+        // 邮件模板：启停开关 / 主题 / 正文
+        foreach (['register_verify', 'password_change_verify', 'password_reset', 'password_reset_notify', 'register_welcome', 'offline_message', 'login_alert'] as $tpl) {
+            if (array_key_exists("mail.tpl.{$tpl}_enabled", $in)) {
+                $values["mail.tpl.{$tpl}_enabled"] = ((string)$in["mail.tpl.{$tpl}_enabled"] === '1') ? '1' : '0';
+            }
+            foreach (['subject', 'body'] as $part) {
+                $key = "mail.tpl.{$tpl}_{$part}";
+                if (array_key_exists($key, $in)) {
+                    $v = (string)$in[$key];
+                    $max = $part === 'subject' ? 200 : 5000;
+                    if (mb_strlen($v) > $max) {
+                        throw AppException::validation("邮件模板 {$tpl}.{$part} 过长（≤ {$max} 字符）");
+                    }
+                    $values[$key] = $v;
+                }
+            }
         }
 
         // 白名单类：上传扩展名（小写、去重、仅字母数字）
@@ -1298,6 +1715,17 @@ try {
                 (string)$meAdmin['username']
             );
         }
+        // v1.5：邮件 / chat-server 配置变更后通知 chat-server 重载（失败静默，chat-server
+        // 下次拉取也会生效）；PHP 后台是唯一配置源，chat-server 只读不反向写
+        $reloadKeys = ['mail.', 'chatserver.', 'site_name', 'site.url'];
+        foreach ($changes as $c) {
+            foreach ($reloadKeys as $prefix) {
+                if (str_starts_with($c, $prefix) || str_starts_with($c, $prefix === 'site_name' ? 'site_name' : $prefix)) {
+                    MailManager::notifyChatserverReload();
+                    break 2;
+                }
+            }
+        }
         Response::ok(['settings' => SettingRepository::all()], '设置已保存，刷新页面生效');
     }
 
@@ -1308,6 +1736,44 @@ try {
         $beforeId = q('before_id') ?? 0;
         $limit = min(max(q('limit', 100) ?? 100, 1), 200);
         Response::ok(['list' => OpLog::list($action, (int)$beforeId, $limit)]);
+    }
+
+    // ==================== 管理员 · 邮件与 chat-server（v1.5） ====================
+    // chat-server 连通性测试：保存地址后点「测试」——连通才允许启用其通道与 WS
+    if ($route === 'admin/chatserver/test' && $method === 'POST') {
+        Auth::requireAdmin();
+        $result = MailManager::chatserverHealthy(true);
+        if ($result['ok']) {
+            Response::ok($result, 'chat-server 连接正常（version ' . ($result['version'] ?? '?') . '，WS 在线 ' . ($result['ws_clients'] ?? 0) . '）');
+        }
+        Response::fail(502, 50210, 'chat-server 不可用：' . ($result['error'] ?? '未知错误'));
+    }
+
+    // 测试发信：向指定邮箱发送一封测试邮件（验证 SMTP 参数 / 通道可用性）
+    if ($route === 'admin/mail/test' && $method === 'POST') {
+        Auth::requireAdmin();
+        $to = Validator::email($in, 'to', '测试收件邮箱');
+        $site = SettingRepository::get('site_name');
+        $html = '<p>这是一封来自 ' . htmlspecialchars($site, ENT_QUOTES) . ' 的测试邮件。</p><p>如果你收到了它，说明邮件通道配置正确。</p>';
+        MailManager::send($to, "【{$site}】邮件通道测试", $html, "这是一封来自 {$site} 的测试邮件。如果你收到了它，说明邮件通道配置正确。", 'custom');
+        Response::ok(null, '测试邮件已发送，请查收（含垃圾箱）');
+    }
+
+    // 邮件发送日志列表（通道/模板/收件人/结果/失败原因）
+    if ($route === 'admin/mail/logs' && $method === 'GET') {
+        Auth::requireAdmin();
+        $beforeId = q('before_id') ?? 0;
+        $limit = min(max(q('limit', 100) ?? 100, 1), 200);
+        $sql = 'SELECT id, channel, template, to_email, subject, status, error, ip, created_at FROM mail_logs';
+        $params = [];
+        if ($beforeId > 0) {
+            $sql .= ' WHERE id < ?';
+            $params[] = $beforeId;
+        }
+        $sql .= ' ORDER BY id DESC LIMIT ' . max(1, min(200, $limit));
+        $stmt = Db::pdo()->prepare($sql);
+        $stmt->execute($params);
+        Response::ok(['list' => $stmt->fetchAll()]);
     }
 
     // ==================== 管理员 · 注册邀请码（v1.4） ====================

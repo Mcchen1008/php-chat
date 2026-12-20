@@ -11,9 +11,9 @@ declare(strict_types=1);
  */
 final class UserRepository
 {
-    /** SELECT 公共字段（v1.4：含 pwd_version/last_reset_at/reset_notice_seen） */
+    /** SELECT 公共字段（v1.4：含 pwd_version 等；v1.5：含 email_verified/last_seen_at） */
     private const FIELDS =
-        'id, userid, username, email, password_hash, role, is_banned, avatar, bio, created_at, pwd_version, last_reset_at, reset_notice_seen';
+        'id, userid, username, email, password_hash, role, is_banned, avatar, bio, created_at, pwd_version, last_reset_at, reset_notice_seen, email_verified, last_seen_at';
 
     public static function findById(int $id): ?array
     {
@@ -53,18 +53,34 @@ final class UserRepository
         return (bool)$stmt->fetch();
     }
 
-    /** 创建用户（密码需先 password_hash） */
-    public static function create(string $userid, string $username, string $email, string $passwordHash, string $role = 'user'): array
+    /** 创建用户（密码需先 password_hash；v1.5：emailVerified 支持注册邮箱验证的未激活状态） */
+    public static function create(string $userid, string $username, string $email, string $passwordHash, string $role = 'user', int $emailVerified = 1): array
     {
         $stmt = Db::pdo()->prepare(
-            'INSERT INTO users (userid, username, email, password_hash, role) VALUES (?, ?, ?, ?, ?)'
+            'INSERT INTO users (userid, username, email, password_hash, role, email_verified) VALUES (?, ?, ?, ?, ?, ?)'
         );
-        $stmt->execute([$userid, $username, $email, $passwordHash, $role]);
+        $stmt->execute([$userid, $username, $email, $passwordHash, $role, $emailVerified]);
         $u = self::findById((int)Db::pdo()->lastInsertId());
         if ($u === null) {
             throw AppException::server('用户创建失败');
         }
         return $u;
+    }
+
+    /** 标记邮箱已验证（注册激活，v1.5） */
+    public static function setEmailVerified(int $id, int $flag): void
+    {
+        Db::pdo()->prepare('UPDATE users SET email_verified = ? WHERE id = ?')->execute([$flag, $id]);
+    }
+
+    /** 节流更新最近活跃时间（60 秒内不重复写，供离线邮件聚合窗口判断，v1.5） */
+    public static function touchLastSeen(int $id): void
+    {
+        try {
+            Db::pdo()->prepare(
+                'UPDATE users SET last_seen_at = NOW() WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL 60 SECOND)'
+            )->execute([$id]);
+        } catch (Throwable $e) { /* 非关键路径，失败忽略 */ }
     }
 
     /**
