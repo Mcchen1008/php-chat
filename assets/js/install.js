@@ -163,7 +163,7 @@
         <div class="auth-hero">
           <div class="hero-icon">${icon('database', 36)}</div>
           <div class="auth-title">创建数据表</div>
-          <div class="auth-sub">将自动创建 users / friend_requests / friendships / messages 四张表，并写入 config.php</div>
+          <div class="auth-sub">将自动创建 users / friend_requests / friendships / messages / settings / groups / group_members / group_messages 共 8 张表，并写入 config.php</div>
         </div>
         ${stepRows(state.migrateSteps, state.migrating ? '正在安装…' : '等待执行')}
         <div class="inline-error" id="migrate-error"></div>
