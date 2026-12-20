@@ -25,10 +25,10 @@ RUN apk add --no-cache \
     nginx \
     supervisor \
     mysql-client \
-    libpng-dev libjpeg-turbo-dev freetype-dev \
+    libpng-dev libjpeg-turbo-dev freetype-dev linux-headers \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install -j"$(nproc)" gd pdo_mysql sockets pcntl opcache \
-    && apk del libpng-dev libjpeg-turbo-dev freetype-dev
+    && apk del libpng-dev libjpeg-turbo-dev freetype-dev linux-headers
 
 WORKDIR /var/www/html
 COPY --from=rust-builder /build/target/release/chat-server /usr/local/bin/chat-server
