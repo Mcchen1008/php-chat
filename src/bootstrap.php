@@ -28,3 +28,4 @@ require_once __DIR__ . '/MessageRepository.php';
 require_once __DIR__ . '/SettingRepository.php';
 require_once __DIR__ . '/GroupRepository.php';
 require_once __DIR__ . '/GroupMessageRepository.php';
+require_once __DIR__ . '/InviteRepository.php';

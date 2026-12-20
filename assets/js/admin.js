@@ -14,9 +14,14 @@
     isMobile: window.innerWidth < 768,
     mobileView: 'menu',           // 移动端：menu 功能菜单 | panel 具体面板
     activeTab: 'users',           // users 用户管理 | groups 群聊管理 | system 系统设置 | messages 消息审核（v1.3）
+                                  // features 功能配置 | invites 邀请码 | logs 操作日志（v1.4）
     users: [],
     stats: { total: 0, active: 0, banned: 0, admins: 0 },
     groups: [],
+    // 邀请码管理（v1.4，invite 模式注册用）
+    invites: { list: [], form: { max_uses: 10, valid_days: 7 }, creating: false, error: '' },
+    // 操作日志（v1.4）
+    logs: { list: [], action: '', loading: false },
     settings: { site_name: 'IM Chat', site_logo: '', site_icon: '', rewrite_enabled: '1' },
     settingsForm: { site_name: '', site_logo: '', site_icon: '', rewrite_enabled: '1' },   // 表单暂存（含未保存的上传结果）
     settingsSaving: false,
@@ -56,6 +61,16 @@
     const data = await api(R.adminSettings);
     state.settings = data.settings || state.settings;
     state.settingsForm = Object.assign({}, state.settings);   // 表单暂存 = 当前生效值
+  }
+
+  /** 加载注册邀请码列表（v1.4） */
+  async function loadInvites() {
+    try {
+      const data = await api(R.adminInviteCodes);
+      state.invites.list = data.list || [];
+    } catch (e) {
+      state.invites.list = [];
+    }
   }
 
   /** 加载消息审核列表（v1.3）：全站单聊 + 群聊消息，倒序，支持关键字与 scope 过滤 */
@@ -104,7 +119,7 @@
   }
 
   async function loadAll() {
-    const jobs = [loadUsers(), loadStats(), loadGroups(), loadSettings()];
+    const jobs = [loadUsers(), loadStats(), loadGroups(), loadSettings(), loadInvites()];
     try {
       await Promise.all(jobs.map((p) => p.catch((e) => { throw e; })));
     } catch (e) {
@@ -498,12 +513,227 @@
     `;
   }
 
+  /* ================= 功能配置面板（v1.4）：按模块分组，默认值偏安全 ================= */
+
+  /** 开关行（功能配置）：data-fs-key 标识设置键 */
+  function featureSwitchRow(key, label, desc, warning) {
+    const on = state.settingsForm[key] === '1';
+    return `
+      <div class="switch-row">
+        <div>
+          <div class="label">${esc(label)}${warning ? ' <span class="chip admin" style="background:#fdeceb;color:#b3261e;font-size:10px;">风险</span>' : ''}</div>
+          <div class="desc">${desc}</div>
+        </div>
+        <div class="switch ${on ? 'on' : ''}" data-fs-key="${key}"></div>
+      </div>
+    `;
+  }
+
+  function featureNumRow(key, label, desc, min, max, unit) {
+    return `
+      <div class="switch-row">
+        <div><div class="label">${esc(label)}</div><div class="desc">${desc}</div></div>
+        <div class="feature-num"><input type="number" data-fs-num="${key}" min="${min}" max="${max}" value="${esc(state.settingsForm[key] ?? '')}"> ${unit || ''}</div>
+      </div>
+    `;
+  }
+
+  function featuresPanelHTML() {
+    const f = state.settingsForm;
+    const recoverOn = f['recover.enabled'] === '1';
+    const regMode = f['register.mode'] || 'off';
+    return `
+      <div class="mgmt-header">
+        <span class="title">功能配置</span>
+        <div class="actions">
+          <button class="md-btn filled" id="features-save" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? '保存中…' : '保存配置'}</button>
+        </div>
+      </div>
+      <div class="mgmt-body">
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:16px;">
+          P0 功能配置按模块分组；所有变更记录到操作日志。默认值偏安全：注册默认关闭、找回密码默认关闭、上传走白名单。
+        </div>
+
+        <div class="section-title">好友模块</div>
+        ${featureSwitchRow('friends.allow_delete', '允许用户删除好友', '关闭后好友设置中的删除入口隐藏，接口直接拒绝（默认开启）。删除为双向解除，与拉黑互相独立，聊天记录保留。')}
+
+        <div class="section-title">账号模块</div>
+        ${featureSwitchRow('account.allow_change_password', '允许用户自助修改密码', '关闭后个人设置中的改密入口隐藏，接口直接拒绝（默认开启）。改密成功后强制重新登录，所有旧会话失效。')}
+
+        <div class="section-title">消息模块</div>
+        ${featureNumRow('msg.recall_window', '撤回时间窗口', '窗口内消息菜单显示「撤回」；撤回后双方显示占位提示（默认 120 秒，0-86400）。', 0, 86400, '秒')}
+        ${featureSwitchRow('msg.allow_delete_overtime', '超时后允许「删除」', '超过撤回窗口后菜单显示「删除」，只删自己侧、不影响对方（默认允许）。')}
+
+        <div class="section-title">注册模块</div>
+        <div class="switch-row">
+          <div><div class="label">注册模式</div><div class="desc">关闭（默认）/ 邀请码注册 / 开放注册；邀请码在「注册邀请码」页生成管理</div></div>
+          <select class="audit-scope" id="reg-mode-select">
+            <option value="off" ${regMode === 'off' ? 'selected' : ''}>关闭注册</option>
+            <option value="invite" ${regMode === 'invite' ? 'selected' : ''}>邀请码注册</option>
+            <option value="open" ${regMode === 'open' ? 'selected' : ''}>开放注册</option>
+          </select>
+        </div>
+        ${featureNumRow('register.invite_uses', '邀请码默认次数', '生成邀请码时预填的可使用次数（1-1000）。', 1, 1000, '次')}
+        ${featureNumRow('register.invite_days', '邀请码默认有效期', '生成邀请码时预填的有效天数（1-365）。', 1, 365, '天')}
+
+        <div class="section-title">上传模块</div>
+        ${featureSwitchRow('upload.enabled', '允许上传图片与文件', '关闭后聊天输入区的附件按钮隐藏，上传接口直接拒绝（默认开启）。上传目录关闭脚本解析，下载/预览全部走鉴权接口。')}
+        ${featureNumRow('upload.max_size_mb', '单文件大小上限', '超出拒绝上传（1-100 MB，默认 10）。', 1, 100, 'MB')}
+        <div class="switch-row">
+          <div><div class="label">扩展名白名单</div><div class="desc">逗号分隔；不在白名单的扩展名拒绝上传。.php/.phtml/.phar 等危险类型服务端硬编码禁传，不受白名单影响。</div></div>
+          <textarea id="fs-ext-whitelist" rows="2" style="width:280px;border:1px solid var(--md-outline-variant);border-radius:10px;padding:8px;font-size:12px;background:var(--md-surface-container);color:var(--md-on-surface);">${esc(f['upload.ext_whitelist'] || '')}</textarea>
+        </div>
+        ${featureSwitchRow('upload.allow_js', '允许上传 .js 文件', '.js 可上传、可预览，但绝不执行：预览走纯文本渲染 + CSP sandbox，上传目录关闭脚本解析（默认允许）。关闭后即使白名单包含 js 也拒绝。', true)}
+
+        <div class="section-title">找回密码模块（Beta）</div>
+        <div class="notice" style="margin-bottom:10px;">${icon('warning', 18)}<span>
+          <b>Beta 功能，不建议开启</b>：开启后任何人凭用户名/邮箱即可直接重置密码（无需邮箱验证）。
+          建议等邮箱系统接入后再正式启用邮件重置流程。开启有风险确认、操作日志、限流与强制重登保护。
+        </span></div>
+        ${featureSwitchRow('recover.enabled', '开启找回密码入口', '开启时需风险确认并记录日志；关闭时登录页隐藏入口、接口直接拒绝（默认关闭）。', true)}
+        ${featureSwitchRow('recover.force_logout', '重置后强制重新登录', '重置成功后该账号所有旧会话立即失效（默认开启）。')}
+        ${featureSwitchRow('recover.log_enabled', '记录重置日志', '记录谁在什么时候给哪个账号重置了密码（默认开启）。')}
+        ${featureNumRow('recover.rate_limit', '尝试限流阈值', '同一 IP/账号 15 分钟内最大尝试次数，超出锁定（1-100，默认 5）。', 1, 100, '次')}
+        ${featureSwitchRow('recover.notify_user', '站内通知「密码被重置」', '重置后用户下次登录时收到站内提示（默认关闭）。')}
+
+        <div class="section-title">实时推送模块</div>
+        ${featureSwitchRow('realtime.enabled', '长连接推送（WebSocket）', '在线即收、秒达；关闭后仅轮询。轮询始终保留作断线补偿（默认开启）。')}
+        ${featureNumRow('realtime.poll_interval', '轮询间隔兜底', '页面轮询增量拉取的间隔秒数（1-60，默认 3；页面隐藏时自动暂停）。', 1, 60, '秒')}
+
+        <div class="inline-error" id="features-error" style="margin-top:12px;"></div>
+      </div>
+    `;
+  }
+
+  /** 收集功能配置表单值 */
+  function collectFeatureValues() {
+    const values = {};
+    document.querySelectorAll('[data-fs-key]').forEach((sw) => {
+      values[sw.dataset.fsKey] = sw.classList.contains('on') ? '1' : '0';
+    });
+    document.querySelectorAll('[data-fs-num]').forEach((el) => {
+      values[el.dataset.fsNum] = el.value.trim();
+    });
+    const wl = document.getElementById('fs-ext-whitelist');
+    if (wl) values['upload.ext_whitelist'] = wl.value.trim();
+    const regSel = document.getElementById('reg-mode-select');
+    if (regSel) values['register.mode'] = regSel.value;
+    return values;
+  }
+
+  async function saveFeatures() {
+    if (state.settingsSaving) return;
+    const errEl = document.getElementById('features-error');
+    const values = collectFeatureValues();
+    const btn = document.getElementById('features-save');
+    // 高风险：首次开启找回密码需二次风险确认（后端也校验 confirm=1）
+    if (values['recover.enabled'] === '1' && state.settings['recover.enabled'] !== '1') {
+      const ok = window.confirm(
+        '【高风险操作确认】\n\n'
+        + '即将开启「找回密码（Beta）」：开启后任何人凭用户名/邮箱即可直接重置该账号密码（无需邮箱验证）。\n\n'
+        + '系统已内置保护：操作日志、限流（15 分钟窗口）、重置后强制重新登录。\n\n'
+        + '仍要开启吗？'
+      );
+      if (!ok) return;
+      values.confirm = '1';
+    }
+    state.settingsSaving = true;
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      const data = await api(R.adminSettings, { method: 'PUT', body: values });
+      state.settings = data.settings || state.settings;
+      state.settingsForm = Object.assign({}, state.settings);
+      toast('功能配置已保存', 'success');
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message;
+      toast(e.message, 'error');
+    } finally {
+      state.settingsSaving = false;
+      render();
+    }
+  }
+
+  /* ================= 操作日志面板（v1.4） ================= */
+
+  const LOG_ACTION_LABELS = {
+    'settings.update': '配置变更',
+    'admin.reset_password': '管理员重置密码',
+    'account.change_password': '用户修改密码',
+    'recover.reset': '找回密码重置',
+    'admin.invite.create': '生成邀请码',
+    'admin.invite.delete': '删除邀请码',
+  };
+
+  function logsPanelHTML(compact) {
+    const logs = state.logs.list;
+    return `
+      <div class="mgmt-header">
+        <span class="title">操作日志</span>
+        <div class="actions">
+          <select class="audit-scope" id="log-action-filter">
+            <option value="">全部动作</option>
+            ${Object.entries(LOG_ACTION_LABELS).map(([k, v]) => `<option value="${k}" ${state.logs.action === k ? 'selected' : ''}>${v}</option>`).join('')}
+          </select>
+          <button class="md-btn tonal small" id="log-refresh">刷新</button>
+        </div>
+      </div>
+      <div class="mgmt-body ${compact ? 'compact' : ''}">
+        ${logs.length === 0 ? `
+          <div style="padding:24px;text-align:center;color:var(--md-on-surface-variant);font-size:13px;">暂无日志记录</div>
+        ` : `
+          <table class="mgmt-table">
+            <thead><tr><th>时间</th><th>动作</th><th>操作人</th><th>目标</th><th>详情</th><th>IP</th></tr></thead>
+            <tbody>
+              ${logs.map((r) => `
+                <tr>
+                  <td style="white-space:nowrap;">${esc(String(r.created_at).slice(0, 19))}</td>
+                  <td>${esc(LOG_ACTION_LABELS[r.action] || r.action)}</td>
+                  <td>${esc(r.actor_name || '系统')}</td>
+                  <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.target)}">${esc(r.target)}</td>
+                  <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.detail || '')}">${esc(r.detail || '')}</td>
+                  <td>${esc(r.ip)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          <div style="text-align:center;padding:12px;">
+            <button class="md-btn tonal small" id="log-more" ${state.logs.loading ? 'disabled' : ''}>${state.logs.loading ? '加载中…' : '加载更早记录'}</button>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  async function loadLogs(reset) {
+    if (state.logs.loading) return;
+    state.logs.loading = true;
+    if (reset) state.logs.list = [];
+    render();
+    try {
+      const params = { limit: 50 };
+      if (state.logs.action !== '') params.action = state.logs.action;
+      if (!reset && state.logs.list.length > 0) {
+        params.before_id = state.logs.list[state.logs.list.length - 1].id;
+      }
+      const data = await api(R.adminLogs, { query: params });
+      state.logs.list = reset ? (data.list || []) : state.logs.list.concat(data.list || []);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      state.logs.loading = false;
+      render();
+    }
+  }
+
   function adminMenuHTML() {
     const tabs = [
       { key: 'users', icon: 'contacts', label: '用户管理', desc: '创建、编辑、封禁与解封', enabled: true },
       { key: 'groups', icon: 'group', label: '群聊管理', desc: '查看全部群聊与解散', enabled: true },
       { key: 'system', icon: 'tune', label: '系统设置', desc: '站点名称、Logo、图标与伪静态', enabled: true },
       { key: 'messages', icon: 'shield', label: '消息审核', desc: '全站消息查看 / 删除违规 / 恢复', enabled: true },
+      { key: 'features', icon: 'tune', label: '功能配置', desc: '好友 / 账号 / 消息 / 上传 / 找回 / 实时（v1.4）', enabled: true },
+      { key: 'invites', icon: 'person_add', label: '注册邀请码', desc: '生成邀请码（次数与有效期）', enabled: true },
+      { key: 'logs', icon: 'database', label: '操作日志', desc: '配置变更与密码重置审计', enabled: true },
     ];
     return `
       <div class="col-header">
@@ -670,7 +900,112 @@
     if (state.activeTab === 'groups') return groupsPanelHTML(compact);
     if (state.activeTab === 'system') return systemPanelHTML();
     if (state.activeTab === 'messages') return auditPanelHTML(compact);
+    if (state.activeTab === 'invites') return invitesPanelHTML(compact);
+    if (state.activeTab === 'logs') return logsPanelHTML(compact);
+    if (state.activeTab === 'features') return featuresPanelHTML();
     return usersPanelHTML(compact);
+  }
+
+  /* ================= 注册邀请码面板（v1.4） ================= */
+
+  function inviteStatusChip(status) {
+    if (status === 'active') return '<span class="chip user">可使用</span>';
+    if (status === 'exhausted') return '<span class="chip" style="background:var(--md-surface-container-high);color:var(--md-on-surface-variant);">已用完</span>';
+    return '<span class="chip admin" style="background:#fdeceb;color:#b3261e;">已过期</span>';
+  }
+
+  function invitesPanelHTML(compact) {
+    const inv = state.invites;
+    return `
+      <div class="mgmt-header">
+        <span class="title">注册邀请码</span>
+        <div class="actions"></div>
+      </div>
+      <div class="mgmt-body ${compact ? 'compact' : ''}">
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:14px;">
+          注册模式为「邀请码注册」时，新用户需凭有效邀请码注册。一码有次数上限与有效期，可多次使用，用完或过期自动失效。
+          <a href="javascript:void(0)" id="invite-goto-settings" style="color:var(--md-primary);text-decoration:none;">前往功能配置切换注册模式 →</a>
+        </div>
+
+        <div class="section-title">生成新邀请码</div>
+        <div class="invite-create-row">
+          <label>可使用次数 <input type="number" id="invite-max-uses" min="1" max="1000" value="${esc(inv.form.max_uses)}"></label>
+          <label>有效期（天） <input type="number" id="invite-valid-days" min="1" max="365" value="${esc(inv.form.valid_days)}"></label>
+          <button class="md-btn filled" id="invite-create-btn" ${inv.creating ? 'disabled' : ''}>${inv.creating ? '生成中…' : '生成邀请码'}</button>
+        </div>
+        <div class="inline-error" id="invite-error">${esc(inv.error)}</div>
+
+        <div class="section-title">邀请码列表（${inv.list.length}）</div>
+        ${inv.list.length === 0 ? `
+          <div style="padding:24px;text-align:center;color:var(--md-on-surface-variant);font-size:13px;">还没有邀请码，先在上方生成一个</div>
+        ` : `
+          <table class="mgmt-table">
+            <thead><tr><th>邀请码</th><th>使用情况</th><th>有效期至</th><th>状态</th><th>创建人</th><th></th></tr></thead>
+            <tbody>
+              ${inv.list.map((c) => `
+                <tr>
+                  <td><code style="font-size:13px;font-weight:600;letter-spacing:1px;">${esc(c.code)}</code></td>
+                  <td>${c.used_count} / ${c.max_uses} 次</td>
+                  <td>${esc(String(c.expires_at).slice(0, 19))}</td>
+                  <td>${inviteStatusChip(c.status)}</td>
+                  <td>${esc(c.creator_name || '系统')}</td>
+                  <td><button class="md-btn text danger small" data-invite-del="${c.id}">删除</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `}
+      </div>
+    `;
+  }
+
+  async function createInvite() {
+    if (state.invites.creating) return;
+    const usesEl = document.getElementById('invite-max-uses');
+    const daysEl = document.getElementById('invite-valid-days');
+    const errEl = document.getElementById('invite-error');
+    state.invites.error = '';
+    const maxUses = parseInt(usesEl ? usesEl.value : '0', 10);
+    const validDays = parseInt(daysEl ? daysEl.value : '0', 10);
+    if (!Number.isFinite(maxUses) || maxUses < 1 || maxUses > 1000) {
+      state.invites.error = '可使用次数需在 1 - 1000 之间';
+      if (errEl) errEl.textContent = state.invites.error;
+      return;
+    }
+    if (!Number.isFinite(validDays) || validDays < 1 || validDays > 365) {
+      state.invites.error = '有效期需在 1 - 365 天之间';
+      if (errEl) errEl.textContent = state.invites.error;
+      return;
+    }
+    state.invites.creating = true;
+    render();
+    try {
+      const data = await api(R.adminInviteCodes, {
+        method: 'POST',
+        body: { max_uses: maxUses, valid_days: validDays },
+      });
+      state.invites.form = { max_uses: maxUses, valid_days: validDays };
+      toast('邀请码已生成：' + (data.invite ? data.invite.code : ''), 'success');
+      await loadInvites();
+    } catch (e) {
+      state.invites.error = e.message;
+      toast(e.message, 'error');
+    } finally {
+      state.invites.creating = false;
+      render();
+    }
+  }
+
+  async function deleteInvite(id) {
+    if (!confirm('确定删除该邀请码？删除后立即失效。')) return;
+    try {
+      await api(R.adminInviteCode(id), { method: 'DELETE' });
+      toast('邀请码已删除', 'success');
+      await loadInvites();
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   /* ================= 渲染 ================= */
@@ -697,7 +1032,7 @@
   function renderMobile() {
     if (state.mobileView === 'panel') {
       // 移动端具体面板：全屏展示当前 tab 内容（返回按钮回到菜单）
-      const titles = { users: '用户管理', groups: '群聊管理', system: '系统设置', messages: '消息审核' };
+      const titles = { users: '用户管理', groups: '群聊管理', system: '系统设置', messages: '消息审核', features: '功能配置', invites: '注册邀请码', logs: '操作日志' };
       app.innerHTML = `
         <div class="mobile">
           <div class="top-bar">
@@ -778,6 +1113,10 @@
           render();
           await loadAudit(true);
         }
+        if (state.activeTab === 'logs') {
+          await loadLogs(true);
+          return;
+        }
         render();
       };
     });
@@ -790,8 +1129,35 @@
           await loadAudit(true);
           render();
         }
+        if (state.activeTab === 'logs') {
+          await loadLogs(true);
+        }
       };
     });
+
+    // ---- 功能配置面板（v1.4） ----
+    app.querySelectorAll('[data-fs-key]').forEach((sw) => {
+      sw.onclick = () => { sw.classList.toggle('on'); };
+    });
+    const featuresSave = document.getElementById('features-save');
+    if (featuresSave) featuresSave.onclick = saveFeatures;
+
+    // ---- 邀请码面板（v1.4） ----
+    const inviteCreate = document.getElementById('invite-create-btn');
+    if (inviteCreate) inviteCreate.onclick = createInvite;
+    const inviteGoto = document.getElementById('invite-goto-settings');
+    if (inviteGoto) inviteGoto.onclick = () => { state.activeTab = 'features'; render(); };
+    app.querySelectorAll('[data-invite-del]').forEach((btn) => {
+      btn.onclick = () => deleteInvite(Number(btn.dataset.inviteDel));
+    });
+
+    // ---- 操作日志面板（v1.4） ----
+    const logFilter = document.getElementById('log-action-filter');
+    if (logFilter) logFilter.onchange = () => { state.logs.action = logFilter.value; loadLogs(true); };
+    const logRefresh = document.getElementById('log-refresh');
+    if (logRefresh) logRefresh.onclick = () => loadLogs(true);
+    const logMore = document.getElementById('log-more');
+    if (logMore) logMore.onclick = () => loadLogs(false);
 
     // 打开创建用户对话框
     const addBtn = document.getElementById('add-user-btn');

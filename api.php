@@ -82,6 +82,64 @@ try {
         Response::ok(null, '已退出登录');
     }
 
+    // ==================== 自助注册（v1.4） ====================
+    // 三模式（settings: register.mode，默认 off 关闭）：off 关闭 / invite 邀请码 / open 开放。
+    // 邀请码一码有次数限制与有效期限制，可多次使用，用完或过期失效。
+    // 注册成功自动登录；默认好友/默认群为后续扩展，本版不接入。
+    if ($route === 'auth/register/mode' && $method === 'GET') {
+        // 公开：登录页据此显示/隐藏注册入口
+        $mode = SettingRepository::get('register.mode');
+        Response::ok(['mode' => $mode, 'invite_required' => $mode === 'invite']);
+    }
+
+    if ($route === 'auth/register' && $method === 'POST') {
+        $mode = SettingRepository::get('register.mode');
+        if ($mode !== 'invite' && $mode !== 'open') {
+            throw AppException::forbidden('注册已关闭，请联系管理员创建账号');
+        }
+
+        $userid   = Validator::userid($in, 'userid', '用户ID');
+        $username = Validator::username($in, 'username', '用户名');
+        $email    = Validator::email($in);
+        $password = Validator::password($in);
+
+        if (UserRepository::useridExists($userid)) {
+            throw AppException::conflict('用户ID已存在（登录ID不可重复）');
+        }
+        if (UserRepository::emailExists($email)) {
+            throw AppException::conflict('邮箱已被使用');
+        }
+
+        $pdo = Db::pdo();
+        $pdo->beginTransaction();
+        try {
+            if ($mode === 'invite') {
+                $code = trim((string)($in['invite_code'] ?? ''));
+                if ($code === '') {
+                    throw AppException::validation('请输入邀请码');
+                }
+                // 事务内锁定校验并消费（次数/有效期），注册失败自动回滚不扣次数
+                InviteRepository::consumeInTransaction($pdo, $code);
+            }
+            $user = UserRepository::create(
+                $userid,
+                $username,
+                $email,
+                password_hash($password, PASSWORD_DEFAULT),
+                'user'
+            );
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        Auth::login($user);   // 注册成功自动登录
+        Response::ok(['user' => UserRepository::toPublic($user)], '注册成功，已自动登录');
+    }
+
     if ($route === 'auth/me' && $method === 'GET') {
         $uid = Auth::id();
         if ($uid === null) {
@@ -1058,6 +1116,46 @@ try {
         $beforeId = q('before_id') ?? 0;
         $limit = min(max(q('limit', 100) ?? 100, 1), 200);
         Response::ok(['list' => OpLog::list($action, (int)$beforeId, $limit)]);
+    }
+
+    // ==================== 管理员 · 注册邀请码（v1.4） ====================
+    // 邀请码管理：生成（次数 + 有效期天数可配）、列表（含状态）、删除。
+    if ($route === 'admin/invite_codes' && $method === 'GET') {
+        Auth::requireAdmin();
+        Response::ok(['list' => InviteRepository::list()]);
+    }
+
+    if ($route === 'admin/invite_codes' && $method === 'POST') {
+        $meAdmin = Auth::requireAdmin();
+        $maxUses  = filter_var($in['max_uses'] ?? 10, FILTER_VALIDATE_INT);
+        $validDays = filter_var($in['valid_days'] ?? 7, FILTER_VALIDATE_INT);
+        if ($maxUses === false || $maxUses < 1 || $maxUses > 1000) {
+            throw AppException::validation('可使用次数需在 1 - 1000 之间');
+        }
+        if ($validDays === false || $validDays < 1 || $validDays > 365) {
+            throw AppException::validation('有效期需在 1 - 365 天之间');
+        }
+        InviteRepository::pruneExpired();
+        $row = InviteRepository::create($maxUses, $validDays, (int)$meAdmin['id']);
+        OpLog::write(
+            'admin.invite.create',
+            (string)$row['code'],
+            "生成邀请码：次数上限 {$maxUses}，有效期 {$validDays} 天",
+            (int)$meAdmin['id'],
+            (string)$meAdmin['username']
+        );
+        Response::ok(['invite' => $row], '邀请码已生成');
+    }
+
+    if (preg_match('#^admin/invite_codes/(\d+)$#', $route, $m) && $method === 'DELETE') {
+        $meAdmin = Auth::requireAdmin();
+        $id = (int)$m[1];
+        $row = InviteRepository::getById($id);
+        $ok = InviteRepository::delete($id);
+        if ($ok && $row !== null) {
+            OpLog::write('admin.invite.delete', (string)$row['code'], '删除邀请码', (int)$meAdmin['id'], (string)$meAdmin['username']);
+        }
+        Response::ok(null, $ok ? '邀请码已删除' : '邀请码不存在');
     }
 
     // ==================== 管理员 · 消息审核（v1.3） ====================

@@ -1138,3 +1138,23 @@ body.auth-body #app { height: auto; min-height: 100vh; overflow: visible; }
   font-style: italic; color: var(--md-on-surface-variant);
   background: var(--md-surface-container); font-size: 12px;
 }
+
+/* ---- 功能配置面板（v1.4） ---- */
+.feature-num input {
+  width: 90px; height: 40px; border: 1px solid var(--md-outline-variant);
+  border-radius: 12px; padding: 0 10px; font-size: 14px;
+  background: var(--md-surface-container); color: var(--md-on-surface); outline: none;
+}
+.feature-num { font-size: 12px; color: var(--md-on-surface-variant); display: flex; align-items: center; gap: 6px; }
+
+/* ---- 邀请码面板（v1.4） ---- */
+.invite-create-row {
+  display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap;
+  padding: 4px 0 8px; font-size: 13px;
+}
+.invite-create-row label { display: flex; flex-direction: column; gap: 6px; color: var(--md-on-surface-variant); }
+.invite-create-row input {
+  width: 130px; height: 40px; border: 1px solid var(--md-outline-variant);
+  border-radius: 12px; padding: 0 10px; font-size: 14px;
+  background: var(--md-surface-container); color: var(--md-on-surface); outline: none;
+}

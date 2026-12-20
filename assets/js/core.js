@@ -23,6 +23,8 @@ const API_ROUTES = {
   login:    'auth/login',
   logout:   'auth/logout',
   me:       'auth/me',
+  registerMode: 'auth/register/mode',   // GET：注册模式探测（公开，v1.4）
+  register:     'auth/register',        // POST：自助注册（off/invite/open，v1.4）
   accountPassword: 'account/password',           // POST：自助修改密码（成功后强制重登，v1.4）
   resetNoticeAck:  'account/reset-notice/ack',   // POST：密码重置站内通知标记已读（v1.4）
   // 用户搜索（邀请好友）
@@ -61,6 +63,9 @@ const API_ROUTES = {
   adminBan:     (id) => `admin/users/${id}/ban`,
   adminUnban:   (id) => `admin/users/${id}/unban`,
   adminSettings:'admin/settings',              // GET/PUT：站点名称、Logo、浏览器图标、伪静态开关
+  adminInviteCodes:  'admin/invite_codes',      // GET/POST：邀请码列表 / 生成（v1.4）
+  adminInviteCode:   (id) => `admin/invite_codes/${id}`,   // DELETE：删除邀请码（v1.4）
+  adminLogs:         'admin/logs',              // GET：操作日志（v1.4）
   adminGroups:  'admin/groups',
   adminGroup:   (id) => `admin/groups/${id}`,  // DELETE：解散群聊
   // 管理后台：消息审核（v1.3）
