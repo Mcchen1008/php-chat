@@ -181,10 +181,20 @@ st['t'], r['t'] = alice.req('/api/friends/settings', 'POST', {'friend_id': B_ID,
 out(st['t'] == 200 and r['t']['code'] == 0, 'alice 拉黑 bob', r['t'].get('message'))
 
 st['t'], r['t'] = alice.req('/api/conversations')
-hidden = True
+blocked_entry = None
+last_entry = None
 if r['t'] and r['t']['code'] == 0:
-    hidden = all(not (c['type'] == 'friend' and c['id'] == B_ID) for c in r['t']['data']['list'])
-out(hidden, '拉黑后会话从列表隐藏', '')
+    entries = [c for c in r['t']['data']['list'] if c['type'] == 'friend' and c['id'] == B_ID]
+    blocked_entry = entries[0] if entries else None
+    lst = r['t']['data']['list'] or []
+    last_entry = lst[-1] if lst else None
+# v1.3.1：拉黑会话保留在列表中（is_blocked=1、置底灰显），保证有解除拉黑的 UI 入口
+ok_blocked = (blocked_entry is not None
+              and int(blocked_entry.get('is_blocked') or 0) == 1
+              and last_entry is not None
+              and last_entry.get('type') == 'friend'
+              and int(last_entry.get('id') or 0) == B_ID)
+out(ok_blocked, '拉黑后会话置底灰显保留（is_blocked=1）', '')
 
 st['t'], r['t'] = bob.req('/api/messages', 'POST', {'peer_id': A_ID, 'content': '被拉黑后应该发不出去'})
 out(st['t'] == 403 and r['t']['code'] != 0, '被拉黑后对方发送消息被拒', f"msg={r['t'].get('message')}")
