@@ -1,5 +1,16 @@
 # IM Chat 接口文档
 
+> v1.4（P0）变更：删除好友（DELETE friends/{id}，后台开关 friends.allow_delete）；自助修改密码
+> （POST account/password，成功后 pwd_version+1 使全端旧会话失效）；消息撤回/删除（messages/recall、
+> messages/delete、group_messages/recall、group_messages/delete，撤回窗口 msg.recall_window 可配，
+> 超时删除仅删自己侧）；消息增量同步（GET messages / group_messages 新增 since 参数，返回 updated
+> 状态变化与 sync_time 服务器时钟游标）；消息附件（POST upload/message 上传、GET files/download?id=
+> 下载/预览/缩略图（全鉴权），消息带 msg_type/attachment_id 与附件元数据）；自助注册（GET
+> auth/register/mode、POST auth/register，三模式 + 邀请码）；找回密码（GET recover/status、POST
+> recover/password，Beta 默认关闭）；实时推送（GET realtime/token 一次性令牌 + tools/ws_server.php
+> 长连接）；管理端新增 admin/invite_codes（邀请码管理）与 admin/logs（操作日志），admin/settings
+> 扩展 P0 全部配置项（范围校验 + 开启找回需 confirm=1）。存量部署升级见文末「升级迁移」。
+>
 > v1.3 变更：URL 伪静态（页面 /login /friends /admin /chat/{id}，接口 /api/{资源路径}，系统设置可开关，
 > 两种形式服务端始终可用）；红点角标（badges）；好友/群会话设置（置顶/免打扰/拉黑）；
 > 个人资料与用户/群明信片（users/profile、users/postcard、groups/postcard，用户可自设简介）；
@@ -406,6 +417,84 @@ GET api.php?route=messages&peer_id=2&after_id=100
 
 ---
 
+## 5B. v1.4（P0）新增接口
+
+### 5B.1 删除好友（双向解除）
+
+`DELETE friends/{id}` —— 双向解除好友关系，双方好友列表同步移除；单聊会话消息保留。
+后台 `friends.allow_delete` 关闭时返回 403。
+
+```json
+{"code": 0, "message": "已删除好友（双方好友列表已同步移除，聊天记录保留）", "data": {"removed": 2}}
+```
+
+### 5B.2 自助修改密码（强制重登）
+
+`POST account/password` —— `{old_password, new_password}`。校验旧密码后更新；
+后台 `account.allow_change_password` 关闭时返回 403。成功后 pwd_version+1、当前会话销毁，
+其他设备旧会话在下一请求返回 401（「密码已修改，请重新登录」）。
+
+### 5B.3 消息撤回 / 删除（单聊与群聊同构）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST messages/recall` | `{message_id}`；仅发送者本人、窗口内（`msg.recall_window` 秒，默认 120）。撤回后双方显示占位提示，未读数/红点排除，管理员审核可见原文 |
+| `POST messages/delete` | `{message_id}`；超时后的「删除」——仅删自己侧（sender_deleted/receiver_deleted），对方不受影响；`msg.allow_delete_overtime` 可关闭 |
+| `POST group_messages/recall` / `group_messages/delete` | 群消息同构；删除写入 group_message_deletes 按成员记录 |
+
+### 5B.4 消息增量同步（轮询可感知撤回）
+
+`GET messages?peer_id=&after_id=&since=`（群聊 `group_messages?group_id=...` 同构）
+—— 新增 `since`（上次返回的 `sync_time`），响应新增：
+
+```json
+{"messages": [...], "latest_id": 1, "updated": [{"id": 8, "is_recalled": 1, "is_deleted": 0}], "sync_time": "2026-01-01 10:00:00.123"}
+```
+
+客户端按 id 合并 `updated`：is_recalled=1 → 占位渲染；is_deleted=1 → 移除气泡。
+
+### 5B.5 消息附件（图片与文件）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST upload/message` | multipart `file=…`；校验：上传开关/大小上限/扩展名白名单（.js 独立开关）/危险扩展硬编码禁传（.php/.phtml/.phar…）/MIME 探测/图片二次校验；返回附件元数据 |
+| `GET files/download?id=&mode=download\|inline\|thumb` | 全鉴权（上传者/管理员/私聊双方/群成员）；文本类强制 `text/plain` + `CSP sandbox`（.js 可预览不执行）；图片按真实类型内联；thumb 返回缩略图 |
+| `POST messages` / `POST group_messages` | 新增可选 `attachment_id`（须为本人上传）；带附件时 content 可空（默认占位 [图片]/[文件 名]），消息带 `msg_type`（text/image/file）与附件元数据（att_name/att_size/att_has_thumb 等） |
+
+### 5B.6 自助注册（三模式 + 邀请码）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET auth/register/mode` | 公开；`{mode: off\|invite\|open, invite_required}` |
+| `POST auth/register` | `{userid, username, email, password, invite_code?}`；off 拒绝；invite 校验邀请码（存在/未过期/未用完，事务内消费，注册失败不扣次数）；成功自动登录 |
+
+管理端：`GET/POST admin/invite_codes`（列表含 active/exhausted/expired 状态；生成 `{max_uses, valid_days}` 范围校验）、`DELETE admin/invite_codes/{id}`。
+
+### 5B.7 找回密码（Beta，默认关闭）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET recover/status` | 公开；`{enabled, beta: true}`；关闭时登录页隐藏入口 |
+| `POST recover/password` | `{login, new_password}`；开启后输入用户名/邮箱直接改密（Beta 简化流程）；保险：同一 IP/账号 15 分钟内尝试次数达阈值（recover.rate_limit）锁定、记录 recover_attempts、重置写操作日志、pwd_version+1 强制全端重登、可选站内通知（auth/me 返回 reset_notice，`POST account/reset-notice/ack` 已读） |
+
+### 5B.8 实时推送（长连接）
+
+`GET realtime/token` —— 登录态换取一次性 WS 令牌（5 分钟有效、用后即删），返回 `{token, port}`。
+连接 `ws://host:port/`，首帧发送 `{"type":"auth","token":"..."}`；服务端推送事件：
+
+```json
+{"type": "message", "scope": "private|group", "message": {}}
+{"type": "update",  "scope": "private|group", "items": [{"id": 1, "is_recalled": 1, "is_deleted": 0}]}
+{"type": "unread",  "unread": 3, "requests": 1}
+```
+
+服务进程：`php tools/ws_server.php`（config.php `realtime.port`，默认 8081）。3 秒轮询始终保留作断线补偿。
+
+### 5B.9 功能配置与管理
+
+- `PUT admin/settings` 扩展 P0 配置项：friends.allow_delete、account.allow_change_password、register.mode/register.invite_uses/register.invite_days、msg.recall_window（0-86400s）/msg.allow_delete_overtime、upload.enabled/upload.max_size_mb（1-100）/upload.ext_whitelist/upload.allow_js、recover.enabled（0→1 需 `confirm:"1"` 风险确认）/recover.force_logout/recover.log_enabled/recover.rate_limit/recover.notify_user、realtime.enabled/realtime.poll_interval（1-60s）；变更写操作日志
+- `GET admin/logs?action=&before_id=&limit=` 操作日志（settings.update / recover.reset / admin.reset_password / account.change_password / admin.invite.create / admin.invite.delete）
+
 ## 6. 业务码表
 
 | 业务码 | HTTP | 含义 |
@@ -437,6 +526,17 @@ GET api.php?route=messages&peer_id=2&after_id=100
 - 每次请求实时查库校验 `is_banned` 与角色，封禁/降权立即生效
 
 ## 8. 升级迁移
+
+### v1.3 → v1.4（P0：删除好友 / 改密 / 撤回 / 注册 / 附件 / 找回 / 实时）
+
+- 全新安装：直接执行 `sql/schema.sql`（安装向导自动完成，共 14 张表）
+- 已安装 v1.3：手动导入 `sql/migrate-v1.4-p0.sql`，变更内容：
+  - `users.pwd_version / last_reset_at / reset_notice_seen`（密码版本号与会话失效、重置通知）
+  - `messages`：`msg_type / attachment_id / is_recalled / recalled_at / sender_deleted / receiver_deleted / updated_at` 及反向/更新索引；`group_messages` 对齐（单侧删除走新表）
+  - 新表：`attachments`（消息附件）、`group_message_deletes`（群消息单侧删除）、`invite_codes`（注册邀请码）、`realtime_tokens`（WS 连接令牌）、`recover_attempts`（找回限流）、`op_logs`（操作日志）
+  - 全部 P0 配置项存于 `settings`（未写入走代码内安全默认值：注册/找回默认关闭、上传白名单）
+- 实时推送（可选）：`php tools/ws_server.php` 启动长连接服务（config.php `realtime.port`，默认 8081）；不启动时系统退回纯轮询，功能不受影响
+- 部署安全：`uploads/data/` 已内置 `.htaccess`（拒绝直出 + 关闭脚本解析）；PHP 内置服务器 router.php 同样拦截直出
 
 ### v1.2 → v1.3（伪静态 + 会话设置 + 明信片 + 消息审核）
 

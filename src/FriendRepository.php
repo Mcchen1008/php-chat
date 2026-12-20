@@ -218,12 +218,27 @@ final class FriendRepository
                 return ['status' => 'pending', 'request_id' => (int)$rejected];
             }
 
-            // 4) 全新请求
-            $pdo->prepare('INSERT INTO friend_requests (from_user_id, to_user_id, status) VALUES (?, ?, ?)')
-                ->execute([$fromId, $toId, 'pending']);
-            $reqId = (int)$pdo->lastInsertId();
-            $pdo->commit();
-            return ['status' => 'pending', 'request_id' => $reqId];
+            // 4) 全新请求；同方向存在历史记录（如删除好友后遗留的 accepted 行）→ 复用该行重新置为 pending（v1.4 修复：删除好友后可重新添加）
+            try {
+                $pdo->prepare('INSERT INTO friend_requests (from_user_id, to_user_id, status) VALUES (?, ?, ?)')
+                    ->execute([$fromId, $toId, 'pending']);
+                $reqId = (int)$pdo->lastInsertId();
+                $pdo->commit();
+                return ['status' => 'pending', 'request_id' => $reqId];
+            } catch (PDOException $e) {
+                if ((int)($e->errorInfo[1] ?? 0) === 1062) {
+                    // 唯一键冲突：同方向已有历史行（accepted/rejected），复用并重新置为 pending
+                    $pdo->prepare(
+                        "UPDATE friend_requests SET status = 'pending', created_at = NOW() WHERE from_user_id = ? AND to_user_id = ?"
+                    )->execute([$fromId, $toId]);
+                    $stmt = $pdo->prepare('SELECT id FROM friend_requests WHERE from_user_id = ? AND to_user_id = ? LIMIT 1');
+                    $stmt->execute([$fromId, $toId]);
+                    $reqId = (int)$stmt->fetchColumn();
+                    $pdo->commit();
+                    return ['status' => 'pending', 'request_id' => $reqId];
+                }
+                throw $e;
+            }
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();

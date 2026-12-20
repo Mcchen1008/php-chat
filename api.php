@@ -1329,6 +1329,7 @@ try {
         }
         InviteRepository::pruneExpired();
         $row = InviteRepository::create($maxUses, $validDays, (int)$meAdmin['id']);
+        $row['status'] = InviteRepository::statusOf($row);
         OpLog::write(
             'admin.invite.create',
             (string)$row['code'],
