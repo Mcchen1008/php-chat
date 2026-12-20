@@ -1,5 +1,15 @@
 # IM Chat 接口文档
 
+> v1.5（P0.5）变更：邮件通道（admin/settings 新增 mail.* 全部配置；admin/mail/test 测试发信、
+> admin/mail/logs 发送日志、admin/chatserver/test 连通测试）；邮箱验证接入账号流程——
+> 注册（auth/register 返回 verify_required + auth/register/verify 激活 + auth/register/resend 重发，
+> 未激活账号按 register.unverified_policy 门控登录/发消息）、改密（account/password/email-code +
+> account/password 带 email_code）、找回密码邮件重置转正（recover/password/request + confirm，
+> recover/status.email_reset；Beta 直接改密式在 email_reset=1 时关闭）；离线消息邮件提醒
+> （mail.offline.*，聚合窗口 + 脱敏摘要 + shutdown 异步发送）；安装向导两步（install.php 新增
+> init_site，test_db 支持 prefix）；实时推送 token 接口返回 backend/ws_url（chatserver 后端）。
+> 存量部署升级见文末「升级迁移」。
+>
 > v1.4（P0）变更：删除好友（DELETE friends/{id}，后台开关 friends.allow_delete）；自助修改密码
 > （POST account/password，成功后 pwd_version+1 使全端旧会话失效）；消息撤回/删除（messages/recall、
 > messages/delete、group_messages/recall、group_messages/delete，撤回窗口 msg.recall_window 可配，
@@ -495,6 +505,46 @@ GET api.php?route=messages&peer_id=2&after_id=100
 - `PUT admin/settings` 扩展 P0 配置项：friends.allow_delete、account.allow_change_password、register.mode/register.invite_uses/register.invite_days、msg.recall_window（0-86400s）/msg.allow_delete_overtime、upload.enabled/upload.max_size_mb（1-100）/upload.ext_whitelist/upload.allow_js、recover.enabled（0→1 需 `confirm:"1"` 风险确认）/recover.force_logout/recover.log_enabled/recover.rate_limit/recover.notify_user、realtime.enabled/realtime.poll_interval（1-60s）；变更写操作日志
 - `GET admin/logs?action=&before_id=&limit=` 操作日志（settings.update / recover.reset / admin.reset_password / account.change_password / admin.invite.create / admin.invite.delete）
 
+## 5C. v1.5（P0.5）新增接口
+
+### 5C.1 邮件通道（管理端）
+
+| 接口 | 说明 |
+| --- | --- |
+| `PUT admin/settings`（mail.*） | 全局开关 / 通道 direct\|chatserver / SMTP 五要素（host/port/encryption/username/password/from_email/from_name/timeout）/ 同邮箱每小时限流 / 发送日志开关 / 离线邮件聚合参数；变更记操作日志并通知 chat-server 重载 |
+| `POST admin/mail/test` | `{to}` 发送测试邮件（验证通道配置；失败返回完整原因） |
+| `GET admin/mail/logs` | 发送日志（通道/模板/收件人/结果/失败原因，倒序分页） |
+| `POST admin/chatserver/test` | chat-server 连通性测试（GET {base}/health）；连通才允许启用其通道与 WS 后端 |
+
+### 5C.2 注册邮箱验证（register.email_verify: off\|on\|follow）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST auth/register` | 需要验证时返回 `{verify_required: true, email_masked, userid}`，账号以 email_verified=0 创建 |
+| `POST auth/register/verify` | `{userid, code}`；验证通过 → 激活 + 自动登录 + 欢迎邮件 |
+| `POST auth/register/resend` | 重发验证码（60s 重发限流） |
+| 登录/发言门控 | 未验证账号：pending 策略不能登录；restrict 策略可登录但发消息 403 |
+
+### 5C.3 改密邮箱验证（account.change_password_email_verify）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST account/password/email-code` | 发送改密验证码到本人邮箱 |
+| `POST account/password` | 开启验证时须带 `email_code` |
+
+### 5C.4 找回密码邮件重置（转正，recover.email_reset）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET recover/status` | 返回 `{enabled, beta, email_reset}`；email_reset=1 时 beta=false |
+| `POST recover/password/request` | `{login}`；防枚举（账号不存在同样返回成功语义）；签发一次性验证码（+站点地址时的链接）并发送 |
+| `POST recover/password/confirm` | `{login, code, new_password}`；一次性令牌（用过即废、失败次数锁定、过期）→ 重置 + 强制全端重登 + 通知邮件 |
+| `POST recover/password`（Beta 直改式） | email_reset=1 时关闭并提示走邮件流程 |
+
+### 5C.5 实时推送 token（v1.5 扩展）
+
+`GET realtime/token` 响应新增 `{backend: builtin\|chatserver, ws_url}`：chatserver 后端返回对外 WS 地址（chatserver.ws_url 或同域 /ws 反代路径），token 同时支持 URL 查询参数（`/ws?token=...`）。
+
 ## 6. 业务码表
 
 | 业务码 | HTTP | 含义 |
@@ -526,6 +576,18 @@ GET api.php?route=messages&peer_id=2&after_id=100
 - 每次请求实时查库校验 `is_banned` 与角色，封禁/降权立即生效
 
 ## 8. 升级迁移
+
+### v1.4 → v1.5（P0.5：邮件通道 / 邮箱验证 / 安装向导两步）
+
+- 全新安装：直接执行 `sql/schema.sql`（或 Docker 环境变量自动初始化）
+- 已安装 v1.4：手动导入 `sql/migrate-v1.5-p05.sql`，变更内容：
+  - `users.email_verified / last_seen_at`
+  - 新表：`mail_logs`（发送日志）、`email_verifications`（一次性验证码/令牌）
+  - 全部邮件 / chat-server 配置项存于 settings（未写入走代码内安全默认值：
+    SMTP 空 = 不启用、离线邮件关、chat-server 未部署不启用、找回邮件重置关）
+- chat-server（可选）：`cargo build --release` 编译后以环境变量启动（见 chat-server/ 目录），
+  后台填地址测试连通后启用其通道与 WS；不部署则 PHP 单机正常（直发 + 轮询）
+- Docker：`docker compose up -d`（自带 MySQL 与自动初始化）
 
 ### v1.3 → v1.4（P0：删除好友 / 改密 / 撤回 / 注册 / 附件 / 找回 / 实时）
 
