@@ -9,7 +9,8 @@
 # =============================================================
 
 # ---------- 阶段 1：编译 Rust chat-server ----------
-FROM rust:1.86-slim AS rust-builder
+# rust 1.88+：依赖树中 icu 2.x（url → idna）要求 rustc 1.88
+FROM rust:1.88-slim AS rust-builder
 WORKDIR /build
 COPY chat-server/Cargo.toml chat-server/Cargo.lock* ./
 # 先拷贝清单占位编译缓存依赖（Cargo.lock 可能不存在，容忍失败）
