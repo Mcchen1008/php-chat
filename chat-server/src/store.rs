@@ -18,9 +18,9 @@ pub fn new_pool(cfg: &Config) -> Pool {
     let opts = mysql_async::OptsBuilder::default()
         .ip_or_hostname(cfg.db_host.clone())
         .tcp_port(cfg.db_port)
-        .user(cfg.db_user.clone())
-        .pass(cfg.db_pass.clone())
-        .db_name(cfg.db_name.clone());
+        .user(Some(cfg.db_user.clone()))
+        .pass(Some(cfg.db_pass.clone()))
+        .db_name(Some(cfg.db_name.clone()));
     mysql_async::Pool::new(opts)
 }
 
