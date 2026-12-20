@@ -5,11 +5,11 @@
  * ============================================================ */
 (function () {
   const boot = window.__BOOT__ || {};
-  const STEP_LABELS = ['欢迎', '数据库', '建表', '管理员', '完成'];
+  const STEP_LABELS = ['欢迎', '数据库绑定', '初始化站点', '完成'];
   const state = {
     step: 1,
     env: null,            // 环境检查结果
-    db: { host: '127.0.0.1', port: '3306', database: 'phpchat', username: '', password: '', create_db: true },
+    db: { host: '127.0.0.1', port: '3306', database: 'phpchat', username: '', password: '', prefix: '', create_db: true },
     dbTesting: false,
     dbTested: false,
     mysqlVersion: '',
@@ -17,7 +17,7 @@
     dbError: '',
     migrateSteps: null,   // 建表步骤清单
     migrating: false,
-    admin: { userid: '', username: '', email: '', password: '', confirm: '' },
+    admin: { userid: '', username: '', email: '', password: '', confirm: '', site_name: 'IM Chat' },
     adminError: '',
     adminLoading: false,
   };
@@ -139,6 +139,10 @@
             <label>密码</label>
             <input id="db-pass" type="password" value="${esc(d.password)}" placeholder="数据库密码">
           </div>
+          <div class="form-field">
+            <label>表前缀（可选）</label>
+            <input id="db-prefix" value="${esc(d.prefix || '')}" placeholder="留空 = 不使用，例如 imx_">
+          </div>
         </div>
         <div class="switch-row" style="margin-top:4px;">
           <div><div class="label">自动创建数据库</div><div class="desc">若库不存在则执行 CREATE DATABASE</div></div>
@@ -154,45 +158,29 @@
     `;
   }
 
-  // 步骤 3：自动建表 + 写入配置
-  function renderMigrate() {
-    const done = state.migrateSteps && state.migrateSteps.every((r) => r.ok);
-    return `
-      <div class="auth-card">
-        ${stepsBar()}
-        <div class="auth-hero">
-          <div class="hero-icon">${icon('database', 36)}</div>
-          <div class="auth-title">创建数据表</div>
-          <div class="auth-sub">将自动创建 users / friend_requests / friendships / messages / settings / groups / group_members / group_messages 共 8 张表，并写入 config.php</div>
-        </div>
-        ${stepRows(state.migrateSteps, state.migrating ? '正在安装…' : '等待执行')}
-        <div class="inline-error" id="migrate-error"></div>
-        <div class="auth-actions" style="flex-direction:row;">
-          <button class="md-btn tonal" id="retry-btn" style="flex:1;" ${state.migrating ? 'disabled' : ''}>重新执行</button>
-          <button class="md-btn filled" id="next-btn" style="flex:1;" ${done ? '' : 'disabled'}>下一步</button>
-        </div>
-      </div>
-    `;
-  }
-
-  // 步骤 4：创建管理员
-  function renderAdmin() {
+  // 步骤 3：初始化站点（第 2 步：建表 + config + 管理员 + 站点信息，一次提交）
+  function renderInitSite() {
     const a = state.admin;
+    const done = state.migrateSteps && state.migrateSteps.length > 0 && state.migrateSteps.every((r) => r.ok);
     return `
       <div class="auth-card">
         ${stepsBar()}
         <div class="auth-hero">
           <div class="hero-icon">${icon('shield', 36)}</div>
-          <div class="auth-title">创建管理员账号</div>
-          <div class="auth-sub">管理员可登录管理后台创建普通用户、封禁与解封账号</div>
+          <div class="auth-title">初始化站点</div>
+          <div class="auth-sub">创建数据表与 config.php、设置管理员账号与站点名称（失败可修正后重新执行，重复执行安全）</div>
         </div>
         <div class="form-grid">
           <div class="form-field">
-            <label>用户ID（登录名）</label>
+            <label>站点名称</label>
+            <input id="adm-site" value="${esc(a.site_name)}" placeholder="站点显示名称（1-30 字符）">
+          </div>
+          <div class="form-field">
+            <label>管理员用户ID（登录名）</label>
             <input id="adm-userid" value="${esc(a.userid)}" placeholder="3-32 位，字母/数字/下划线，唯一不可重复">
           </div>
           <div class="form-field">
-            <label>用户名（展示名）</label>
+            <label>管理员用户名（展示名）</label>
             <input id="adm-name" value="${esc(a.username)}" placeholder="2-32 位，中文/字母/数字/下划线，可重复">
           </div>
           <div class="form-field">
@@ -208,13 +196,14 @@
             <input id="adm-confirm" type="password" value="${esc(a.confirm)}" placeholder="再次输入密码">
           </div>
         </div>
+        ${stepRows(state.migrateSteps, state.migrating ? '正在初始化…' : '尚未执行')}
         <div class="inline-error" id="adm-error">${esc(state.adminError)}</div>
         <div class="auth-actions">
           <button class="md-btn filled block" id="create-btn" ${state.adminLoading ? 'disabled' : ''}>
-            ${state.adminLoading ? '创建中…' : '创建管理员并完成安装'}
+            ${state.adminLoading ? '初始化中…' : '执行初始化并完成安装'}
           </button>
         </div>
-        <div class="auth-footnote">密码使用 password_hash 加密存储，数据库中不保存明文</div>
+        <div class="auth-footnote">密码使用 password_hash 加密存储，数据库中不保存明文；安装完成后数据库凭据立即从会话中销毁</div>
       </div>
     `;
   }
@@ -228,7 +217,7 @@
           <div class="auth-title">安装完成</div>
           <div class="auth-sub">install.lock 已生成，安装向导已关闭；再次访问安装页会提示“已安装”</div>
         </div>
-        <div class="about-row"><span>站点名称</span><span class="value">IM Chat</span></div>
+        <div class="about-row"><span>站点名称</span><span class="value">${esc(state.admin.site_name)}</span></div>
         <div class="about-row"><span>用户ID（登录名）</span><span class="value">${esc(state.admin.userid)}</span></div>
         <div class="about-row"><span>用户名（展示名）</span><span class="value">${esc(state.admin.username)}</span></div>
         <div class="about-row"><span>MySQL 版本</span><span class="value">${esc(state.mysqlVersion || '-')}</span></div>
@@ -275,8 +264,7 @@
     let inner = '';
     if (state.step === 1) inner = renderWelcome();
     else if (state.step === 2) inner = renderDatabase();
-    else if (state.step === 3) inner = renderMigrate();
-    else if (state.step === 4) inner = renderAdmin();
+    else if (state.step === 3) inner = renderInitSite();
     else inner = renderDone();
     app.innerHTML = `<div class="auth-wrap">${inner}</div>`;
     bindEvents();
@@ -294,7 +282,7 @@
       const bind = (id, key, isNum) => {
         const el = document.getElementById(id);
         el.addEventListener('input', () => {
-          state.db[key] = el.value;
+          state.db[key] = isNum ? el.value.replace(/[^0-9]/g, '') : el.value;
           state.dbTested = false;      // 表单变化后需重新测试
           const nb = document.getElementById('next-btn');
           if (nb) nb.disabled = true;
@@ -346,20 +334,13 @@
       if (next2) next2.onclick = () => { state.step = 3; state.migrateSteps = null; render(); };
     }
 
-    // ---- 步骤 3：建表（进入即自动执行） ----
+    // ---- 步骤 3：初始化站点表单（提交一次完成建表 + 管理员 + 站点信息） ----
     if (state.step === 3) {
-      if (!state.migrateSteps && !state.migrating) runMigrate();
-      const next3 = document.getElementById('next-btn');
-      if (next3) next3.onclick = () => { state.step = 4; render(); };
-      const retry = document.getElementById('retry-btn');
-      if (retry) retry.onclick = () => { state.migrateSteps = null; render(); };
-    }
-
-    // ---- 步骤 4：管理员表单 ----
-    if (state.step === 4) {
       const bindA = (id, key) => {
-        document.getElementById(id).addEventListener('input', (e) => { state.admin[key] = e.target.value; });
+        const el = document.getElementById(id);
+        el.addEventListener('input', (e) => { state.admin[key] = e.target.value; });
       };
+      bindA('adm-site', 'site_name');
       bindA('adm-userid', 'userid');
       bindA('adm-name', 'username');
       bindA('adm-email', 'email');
@@ -370,7 +351,7 @@
         if (state.adminLoading) return;
         const errEl = document.getElementById('adm-error');
         errEl.textContent = '';
-        // 前端先行校验（最终以后端为准）
+        if (!state.admin.site_name.trim()) { errEl.textContent = '请输入站点名称'; return; }
         if (!/^[A-Za-z0-9][A-Za-z0-9_]{2,31}$/.test(state.admin.userid.trim())) {
           errEl.textContent = '用户ID需 3-32 位，仅字母/数字/下划线，且以字母或数字开头';
           return;
@@ -381,18 +362,22 @@
         }
         state.adminLoading = true;
         const btn = document.getElementById('create-btn');
-        if (btn) { btn.disabled = true; btn.textContent = '创建中…'; }
+        if (btn) { btn.disabled = true; btn.textContent = '初始化中…'; }
         try {
-          await installApi('create_admin', {
+          const resp = await installApi('init_site', {
             userid: state.admin.userid.trim(),
             username: state.admin.username,
             email: state.admin.email,
             password: state.admin.password,
+            site_name: state.admin.site_name.trim(),
           });
-          state.step = 5;
+          state.migrateSteps = resp.data.steps;
+          state.step = 4;
           toast('安装完成', 'success');
         } catch (e) {
-          state.adminError = e.message;
+          state.migrateSteps = (e.data && e.data.steps) || null;
+          state.adminError = e.message + (e.data && e.data.steps ? '（可修正后重试，重复执行安全）' : '');
+          toast(e.message, 'error');
         } finally {
           state.adminLoading = false;
           render();

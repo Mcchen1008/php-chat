@@ -65,13 +65,14 @@ if ($action !== '') {
                 Response::ok(['env' => $env, 'all_ok' => $allOk]);
             }
 
-            // ---------- 测试数据库连接 ----------
+            // ---------- 测试数据库连接（第 1 步：仅绑定，不建表不初始化） ----------
             case 'test_db': {
                 $host     = trim((string)($in['host'] ?? '127.0.0.1'));
                 $port     = filter_var($in['port'] ?? 3306, FILTER_VALIDATE_INT);
                 $database = trim((string)($in['database'] ?? ''));
                 $username = trim((string)($in['username'] ?? ''));
                 $password = (string)($in['password'] ?? '');
+                $prefix   = strtolower(trim((string)($in['prefix'] ?? '')));
                 $createDb = !empty($in['create_db']);
 
                 if ($host === '' || mb_strlen($host) > 120) {
@@ -85,6 +86,10 @@ if ($action !== '') {
                 }
                 if ($username === '' || mb_strlen($username) > 64) {
                     throw AppException::validation('用户名不合法');
+                }
+                // 表前缀（v1.5，可选）：小写字母/数字/下划线，1-16 位；留空 = 不使用
+                if ($prefix !== '' && !preg_match('/^[a-z][a-z0-9_]{0,15}$/', $prefix)) {
+                    throw AppException::validation('表前缀仅支持小写字母开头，字母/数字/下划线（1 - 16 位）');
                 }
 
                 $steps = [];
@@ -116,7 +121,7 @@ if ($action !== '') {
                         Response::fail(400, 40010, "数据库 {$database} 不存在，可勾选“自动创建数据库”后重试", ['steps' => $steps]);
                     }
 
-                    // 3) 选择数据库并验证写权限（建临时表）
+                    // 3) 选择数据库并验证写权限（建临时表，立即删除）
                     $pdo2 = new PDO(
                         "mysql:host={$host};port={$port};dbname={$database};charset=utf8mb4",
                         $username,
@@ -129,18 +134,18 @@ if ($action !== '') {
 
                     $mysqlVersion = (string)$pdo2->query('SELECT VERSION()')->fetchColumn();
 
-                    // 凭据存入安装会话，供建表/管理员步骤使用，完成后销毁
+                    // 凭据存入安装会话，供第 2 步使用，完成后销毁
                     $_SESSION['install'] = ['db' => [
                         'host' => $host, 'port' => $port, 'database' => $database,
-                        'username' => $username, 'password' => $password,
+                        'username' => $username, 'password' => $password, 'prefix' => $prefix,
                     ]];
-                    Response::ok(['steps' => $steps, 'mysql_version' => $mysqlVersion], '连接成功');
+                    Response::ok(['steps' => $steps, 'mysql_version' => $mysqlVersion], '连接成功，可进入第 2 步');
                 } catch (PDOException $e) {
                     Response::fail(400, 40010, '数据库连接失败：' . $e->getMessage(), ['steps' => $steps]);
                 }
             }
 
-            // ---------- 建表 + 写入配置 ----------
+            // ---------- 第 2 步：建表 + 写入配置（migrate，保留供 API 调用） ----------
             case 'migrate': {
                 if (empty($_SESSION['install']['db'])) {
                     throw AppException::validation('请先完成数据库连接测试');
@@ -148,80 +153,58 @@ if ($action !== '') {
                 $db = $_SESSION['install']['db'];
                 $steps = [];
                 try {
-                    // 1) 连接服务器并确保数据库存在（第二步可能未勾选自动创建）
-                    $pdo = new PDO(
-                        "mysql:host={$db['host']};port={$db['port']};charset=utf8mb4",
-                        $db['username'],
-                        $db['password'],
-                        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]
-                    );
-                    $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$db['database']}`"
-                        . ' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
-                    $pdo->exec("USE `{$db['database']}`");
-                    $steps[] = ['name' => '连接数据库', 'ok' => true];
-
-                    // 2) 执行建表 SQL（schema.sql：users / friend_requests / friendships / messages
-                    //    / settings / groups / group_members / group_messages）
-                    $sqlFile = (string)file_get_contents(__DIR__ . '/sql/schema.sql');
-                    // 去掉注释行，按分号拆分语句
-                    $clean = preg_replace('/^\s*--.*$/m', '', $sqlFile) ?? '';
-                    $statements = array_filter(
-                        array_map('trim', explode(';', $clean)),
-                        fn($s) => $s !== ''
-                    );
-                    foreach ($statements as $stmt) {
-                        $pdo->exec($stmt);
-                    }
-
-                    // 校验八张表都已存在
-                    $required = [
-                        'users', 'friend_requests', 'friendships', 'messages',
-                        'settings', 'groups', 'group_members', 'group_messages',
-                    ];
-                    $rows = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
-                    $missing = array_diff($required, $rows);
-                    if ($missing !== []) {
-                        throw AppException::server('建表后仍缺少数据表：' . implode(', ', $missing));
-                    }
-                    $steps[] = ['name' => '创建数据表（用户 / 好友 / 消息 / 设置 / 群聊共 8 张）', 'ok' => true];
-
-                    // 3) 写入 config.php（凭据由 var_export 生成，字符串自动转义）
-                    $config = [
-                        'db' => [
-                            'host'     => $db['host'],
-                            'port'     => (int)$db['port'],
-                            'database' => $db['database'],
-                            'username' => $db['username'],
-                            'password' => $db['password'],
-                            'charset'  => 'utf8mb4',
-                        ],
-                        'app' => [
-                            'name'     => 'IM Chat',
-                            'timezone' => 'Asia/Shanghai',
-                            'debug'    => false,
-                        ],
-                        'queue' => [
-                            'driver' => 'null',   // 消息队列扩展点，接入方式见 docs/QUEUE-EXTENSION.md
-                        ],
-                    ];
-                    $code = "<?php\n"
-                        . '// 本文件由 install.php 自动生成于 ' . date('Y-m-d H:i:s') . "\n"
-                        . "// 手动修改后如遇异常可对照 config.example.php；请勿将本文件提交到版本库。\n"
-                        . 'return ' . var_export($config, true) . ";\n";
-                    if (@file_put_contents(__DIR__ . '/config.php', $code, LOCK_EX) === false) {
-                        throw AppException::server('无法写入 config.php，请检查站点目录写权限');
-                    }
-                    $steps[] = ['name' => '写入配置文件 config.php', 'ok' => true];
-
+                    self_install_migrate($db, $steps);
                     $_SESSION['install']['migrate_done'] = true;
                     Response::ok(['steps' => $steps], '建表完成');
                 } catch (PDOException $e) {
                     $_SESSION['install']['migrate_done'] = false;
-                    Response::fail(500, 50010, '安装中断：' . $e->getMessage(), ['steps' => $steps]);
+                    Response::fail(500, 50010, '安装中断：' . $e->getMessage() . '（可修正后重试，建表语句可重复执行）', ['steps' => $steps]);
                 }
             }
 
-            // ---------- 创建管理员 ----------
+            // ---------- 第 2 步：初始化站点（建表 + 配置 + 管理员 + 站点信息，一次完成） ----------
+            case 'init_site': {
+                if (empty($_SESSION['install']['db'])) {
+                    throw AppException::validation('请先完成第 1 步数据库绑定');
+                }
+                $db = $_SESSION['install']['db'];
+                $userid   = Validator::userid($in, 'userid', '管理员用户ID');
+                $username = Validator::username($in, 'username', '管理员用户名');
+                $email    = Validator::email($in);
+                $password = Validator::password($in);
+                $siteName = trim((string)($in['site_name'] ?? ''));
+                if ($siteName === '' || mb_strlen($siteName) > 30) {
+                    throw AppException::validation('站点名称需在 1 - 30 字符之间');
+                }
+
+                $steps = [];
+                try {
+                    // 1) 建表（CREATE IF NOT EXISTS，失败可重试；半初始化状态下重复执行安全）
+                    self_install_migrate($db, $steps);
+
+                    // 2) 建库连接走 config.php（migrate 已写入），校验唯一性后创建管理员
+                    $u = Db::pdo()->prepare('SELECT 1 FROM users WHERE userid = ? OR email = ? LIMIT 1');
+                    $u->execute([$userid, $email]);
+                    if ($u->fetch()) {
+                        throw AppException::conflict('管理员用户ID或邮箱已存在（半初始化状态可直接重试本步）');
+                    }
+                    UserRepository::create($userid, $username, $email, password_hash($password, PASSWORD_DEFAULT), 'admin');
+                    $steps[] = ['name' => '创建管理员账号', 'ok' => true];
+
+                    // 3) 站点基础信息（站名写入系统设置）
+                    SettingRepository::save(['site_name' => $siteName]);
+                    $steps[] = ['name' => '写入站点信息', 'ok' => true];
+
+                    // 4) 完成 → install.lock（此后访问一律提示已安装）
+                    Install::writeLock();
+                    unset($_SESSION['install']);   // 销毁安装会话中的数据库凭据
+                    Response::ok(['steps' => $steps], '安装完成');
+                } catch (PDOException $e) {
+                    Response::fail(500, 50010, '初始化中断：' . $e->getMessage() . '（可修正后重新执行本步，重复执行安全）', ['steps' => $steps]);
+                }
+            }
+
+            // ---------- 创建管理员（保留接口：两步式走 init_site 一次完成） ----------
             case 'create_admin': {
                 if (empty($_SESSION['install']['migrate_done'])) {
                     throw AppException::validation('请先完成建表步骤');
@@ -264,6 +247,82 @@ if ($action !== '') {
         error_log('[install] ' . get_class($e) . ': ' . $e->getMessage());
         Response::fail(500, 50000, '服务器内部错误，请稍后重试');
     }
+}
+
+// ============================================================
+// 安装工具函数
+// ============================================================
+
+/**
+ * 第 2 步共用：建表 + 写入 config.php（CREATE IF NOT EXISTS 幂等，失败可重试）。
+ * 表前缀通过 Db::rewriteSql 统一重写（真实表带前缀、外键引用同步）。
+ */
+function self_install_migrate(array $db, array &$steps): void
+{
+    // 1) 连接服务器并确保数据库存在（第 1 步可能未勾选自动创建）
+    $pdo = new PDO(
+        "mysql:host={$db['host']};port={$db['port']};charset=utf8mb4",
+        $db['username'],
+        $db['password'],
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]
+    );
+    $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$db['database']}`"
+        . ' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+    $pdo->exec("USE `{$db['database']}`");
+    $steps[] = ['name' => '连接数据库', 'ok' => true];
+
+    // 2) 执行建表 SQL（schema.sql 全部表；带表前缀时按词边界重写表名与外键引用）
+    $sqlFile = (string)file_get_contents(__DIR__ . '/sql/schema.sql');
+    $clean = preg_replace('/^\s*--.*$/m', '', $sqlFile) ?? '';
+    $statements = array_filter(
+        array_map('trim', explode(';', $clean)),
+        fn($s) => $s !== ''
+    );
+    $prefix = (string)($db['prefix'] ?? '');
+    foreach ($statements as $stmt) {
+        $pdo->exec(Db::rewriteSql($stmt, $prefix));
+    }
+    $steps[] = ['name' => '创建数据表（' . (count(Db::TABLES) - 1) . ' 张业务表' . ($prefix !== '' ? "，前缀 {$prefix}_" : '') . '）', 'ok' => true];
+
+    // 3) 校验全部业务表都已存在（按前缀）
+    $rows = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+    $expected = array_map(fn($t) => $prefix . $t, array_diff(Db::TABLES, ['__install_test__']));
+    $missing = array_diff($expected, $rows);
+    if ($missing !== []) {
+        throw AppException::server('建表后仍缺少数据表：' . implode(', ', $missing));
+    }
+
+    // 4) 写入 config.php（凭据由 var_export 生成，字符串自动转义）
+    $config = [
+        'db' => [
+            'host'     => $db['host'],
+            'port'     => (int)$db['port'],
+            'database' => $db['database'],
+            'username' => $db['username'],
+            'password' => $db['password'],
+            'charset'  => 'utf8mb4',
+            'prefix'   => $prefix,
+        ],
+        'app' => [
+            'name'     => 'IM Chat',
+            'timezone' => 'Asia/Shanghai',
+            'debug'    => false,
+        ],
+        'queue' => [
+            'driver' => 'null',   // 消息队列扩展点，接入方式见 docs/QUEUE-EXTENSION.md
+        ],
+        'realtime' => [
+            'port' => 8081,       // 内置 WS 服务端口（tools/ws_server.php）
+        ],
+    ];
+    $code = "<?php\n"
+        . '// 本文件由 install.php 自动生成于 ' . date('Y-m-d H:i:s') . "\n"
+        . "// 手动修改后如遇异常可对照 config.example.php；请勿将本文件提交到版本库。\n"
+        . 'return ' . var_export($config, true) . ";\n";
+    if (@file_put_contents(__DIR__ . '/config.php', $code, LOCK_EX) === false) {
+        throw AppException::server('无法写入 config.php，请检查站点目录写权限');
+    }
+    $steps[] = ['name' => '写入配置文件 config.php', 'ok' => true];
 }
 
 // ============================================================
