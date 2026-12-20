@@ -1158,3 +1158,7 @@ body.auth-body #app { height: auto; min-height: 100vh; overflow: visible; }
   border-radius: 12px; padding: 0 10px; font-size: 14px;
   background: var(--md-surface-container); color: var(--md-on-surface); outline: none;
 }
+
+/* ---- 图片消息说明文字（v1.4） ---- */
+.img-caption { font-size: 13px; margin-top: 4px; color: var(--md-on-surface); word-break: break-word; }
+.bubble-att { padding: 4px; }

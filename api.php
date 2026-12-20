@@ -55,6 +55,41 @@ function q(string $key, ?int $default = null): ?int
     return $v === false ? $default : $v;
 }
 
+/**
+ * 解析消息内容与附件（v1.4）：
+ *  - attachment_id 存在：校验附件属于当前用户（仅上传者可引用自己的附件），消息类型
+ *    image/file 由附件属性决定；content 可空，默认占位文本「[图片]」/「[文件 原名]」，
+ *    纯文本内容时须通过 1-2000 字校验；
+ *  - 无附件：纯文本消息，content 必填 1-2000 字。
+ * @return array{0: string, 1: string, 2: ?int} [content, msgType, attachmentId]
+ */
+function resolveMessageContent(array $in): array
+{
+    $attId = filter_var($in['attachment_id'] ?? null, FILTER_VALIDATE_INT);
+    $hasText = isset($in['content']) && trim((string)$in['content']) !== '';
+    if ($attId === false || $attId < 1) {
+        if (!$hasText) {
+            throw AppException::validation('消息内容不能为空');
+        }
+        return [Validator::content($in), 'text', null];
+    }
+    $me = Auth::user();
+    $att = Uploader::getAttachment($attId);
+    if ($att === null) {
+        throw AppException::validation('附件不存在，请重新上传');
+    }
+    if ($me === null || (int)$att['user_id'] !== (int)$me['id']) {
+        throw AppException::validation('只能使用自己上传的附件');
+    }
+    $msgType = ((int)$att['is_image'] === 1) ? 'image' : 'file';
+    if ($hasText) {
+        $content = Validator::content($in);
+    } else {
+        $content = $msgType === 'image' ? '[图片]' : '[文件 ' . (string)$att['orig_name'] . ']';
+    }
+    return [$content, $msgType, $attId];
+}
+
 // ---------- 3. 路由分发 ----------
 try {
     // ==================== 认证 ====================
@@ -454,7 +489,10 @@ try {
         $me     = Auth::requireUser();
         $meId   = (int)$me['id'];
         $peerId = Validator::int($in, 'peer_id', '接收者ID');
-        $content = Validator::content($in);
+
+        // v1.4：附件消息（attachment_id 可选）。带附件时 content 可空（占位文本由服务端补齐）；
+        // 纯文本消息仍走 1-2000 字校验
+        [$content, $msgType, $attachmentId] = resolveMessageContent($in);
 
         $peer = UserRepository::findById($peerId);
         if ($peer === null) {
@@ -477,7 +515,7 @@ try {
             ? substr((string)$in['client_msg_id'], 0, 64)
             : null;
 
-        $msg = MessageRepository::create($meId, $peerId, $content, $clientMsgId);
+        $msg = MessageRepository::create($meId, $peerId, $content, $clientMsgId, $msgType, $attachmentId);
         Response::ok(['message' => $msg]);
     }
 
@@ -703,6 +741,76 @@ try {
             throw AppException::server('保存上传文件失败，请检查目录写权限');
         }
         Response::ok(['url' => 'uploads/branding/' . $name], '上传成功');
+    }
+
+    // ==================== 消息附件上传（v1.4） ====================
+    // multipart/form-data：file=待上传文件。图片与文件消息统一入口。
+    // 校验：上传开关 / 大小上限 / 扩展名白名单（.js 受独立开关）/ 危险扩展硬编码禁传 /
+    // MIME 服务端探测 / 图片 getimagesize 二次校验。存储：uploads/data/{uid}/{年-月}/随机名。
+    // 上传成功返回附件ID，发消息时携带 attachment_id；上传目录禁直出，下载/预览走鉴权接口。
+    if ($route === 'upload/message' && $method === 'POST') {
+        $me = Auth::requireUser();
+        if (!isset($_FILES['file']) || !is_array($_FILES['file'])) {
+            throw AppException::validation('缺少上传文件 file');
+        }
+        $att = Uploader::store($_FILES['file'], (int)$me['id']);
+        Response::ok(['attachment' => Uploader::toPublic($att)], '上传成功');
+    }
+
+    // ==================== 附件下载 / 预览（v1.4，全部走鉴权） ====================
+    // GET files/download?id=&mode=download|inline|thumb
+    //  - download：Content-Disposition attachment（默认）；
+    //  - inline：图片按真实类型内联展示；文本类（js/txt/md…）强制 text/plain + CSP sandbox
+    //    （.js 可预览内容但绝不执行）；
+    //  - thumb：图片缩略图（未生成回退原图）。
+    // 访问控制：上传者本人 / 管理员 / 私聊双方 / 群成员（Uploader::canAccess）。
+    if ($route === 'files/download' && $method === 'GET') {
+        $me = Auth::requireUser();
+        $attId = q('id');
+        if ($attId === null || $attId < 1) {
+            throw AppException::param('缺少 id 参数');
+        }
+        $att = Uploader::getAttachment((int)$attId);
+        if ($att === null) {
+            throw AppException::notFound('附件不存在');
+        }
+        if (!Uploader::canAccess($att, $me)) {
+            throw AppException::forbidden('无权访问该附件');
+        }
+        $mode = (string)($_GET['mode'] ?? 'download');
+        if (!in_array($mode, ['download', 'inline', 'thumb'], true)) {
+            $mode = 'download';
+        }
+
+        $ext = (string)$att['ext'];
+        $abs = Uploader::absPath($att, $mode === 'thumb');
+        if ($abs === null) {
+            throw AppException::notFound('附件文件已丢失');
+        }
+
+        // 输出头：CSP sandbox + nosniff 防脚本执行/嗅探；图片内联，其余按模式
+        header('X-Content-Type-Options: nosniff');
+        header("Content-Security-Policy: sandbox; default-src 'none'");
+        header('Cache-Control: private, max-age=0, no-cache');
+        header('Content-Length: ' . (string)filesize($abs));
+
+        if ($ext === 'svg') {
+            // SVG 可含脚本：仅作为附件下载或以 image/svg+xml 内联给 <img>（CSP sandbox 兜底）
+            header('Content-Type: image/svg+xml');
+            header('Content-Disposition: ' . ($mode === 'download' ? 'attachment' : 'inline') . '; filename="' . rawurlencode((string)$att['orig_name']) . '"');
+        } elseif (in_array($ext, Uploader::TEXT_EXTS, true)) {
+            // 文本类（含 .js）：强制纯文本输出 + sandbox，浏览器绝不执行
+            header('Content-Type: text/plain; charset=utf-8');
+            header('Content-Disposition: ' . ($mode === 'download' ? 'attachment' : 'inline') . '; filename="' . rawurlencode((string)$att['orig_name']) . '"');
+        } elseif ((int)$att['is_image'] === 1) {
+            header('Content-Type: ' . (string)$att['mime']);
+            header('Content-Disposition: inline; filename="' . rawurlencode((string)$att['orig_name']) . '"');
+        } else {
+            header('Content-Type: application/octet-stream');
+            header('Content-Disposition: attachment; filename="' . rawurlencode((string)$att['orig_name']) . '"');
+        }
+        readfile($abs);
+        exit;
     }
 
     // ==================== 群聊 ====================
@@ -960,7 +1068,8 @@ try {
         $me      = Auth::requireUser();
         $meId    = (int)$me['id'];
         $groupId = Validator::int($in, 'group_id', '群ID');
-        $content = Validator::content($in);
+        // v1.4：附件消息（attachment_id 可选），纯文本仍走内容校验
+        [$content, $msgType, $attachmentId] = resolveMessageContent($in);
         if (!GroupRepository::isMember($groupId, $meId)) {
             throw AppException::forbidden('仅群成员可以在群内发言');
         }
@@ -973,7 +1082,7 @@ try {
         $clientMsgId = isset($in['client_msg_id']) && $in['client_msg_id'] !== ''
             ? substr((string)$in['client_msg_id'], 0, 64)
             : null;
-        $msg = GroupMessageRepository::create($groupId, $meId, $content, $clientMsgId);
+        $msg = GroupMessageRepository::create($groupId, $meId, $content, $clientMsgId, $msgType, $attachmentId);
         Response::ok(['message' => $msg]);
     }
 

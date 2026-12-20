@@ -56,6 +56,8 @@ const API_ROUTES = {
   settingsPublic: 'settings/public',
   // 品牌/群头像上传（multipart，需管理员或群主身份由后端校验）
   uploadBranding: 'upload/branding',
+  uploadMessage:  'upload/message',        // POST：消息附件上传（图片/文件，v1.4）
+  fileDownload:   (id, mode) => `files/download?id=${id}` + (mode ? `&mode=${mode}` : ''),   // GET：附件下载/预览/缩略图（全鉴权，v1.4）
   // 管理后台
   adminUsers:   'admin/users',
   adminUser:    (id) => `admin/users/${id}`,   // PUT：编辑用户（登录ID/展示名/邮箱/密码/角色）
@@ -81,6 +83,13 @@ const API_ROUTES = {
   userPostcard:     'users/postcard',         // GET：用户明信片（含好友/邀请状态）
   groupPostcard:    'groups/postcard',        // GET：群聊明信片
 };
+
+/** 附件访问地址（全鉴权，走 files/download 接口；v1.4）
+ *  mode: download 附件下载 | inline 内联预览（文本类强制纯文本）| thumb 缩略图 */
+function fileUrl(attId, mode) {
+  const route = 'files/download?id=' + encodeURIComponent(attId) + (mode ? '&mode=' + encodeURIComponent(mode) : '');
+  return REWRITE ? API_BASE + route : API_BASE + '?route=' + encodeURIComponent(route);
+}
 
 // 页面跳转入口（index.php 路由分发，见 index.php 头部注释）
 // 伪静态开启时生成 /xxx/xxx 路径样式；关闭时生成参数样式（两种始终可用）
@@ -223,6 +232,7 @@ const ICONS = {
   /* v1.4 新增图标 */
   reply: '<path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/>',
   undo: '<path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/>',
+  download: '<path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>',
 };
 /** 生成内联 SVG 图标 */
 function icon(name, size) {

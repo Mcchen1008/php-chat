@@ -34,6 +34,8 @@
     convPanelOpen: false,    // 统一会话设置弹窗（好友/群通用，v1.3）
     replyTo: null,           // 引用回复目标 {id, name, text}（v1.4 引用）
     syncTime: '',            // 服务器时钟游标（v1.4 撤回/删除增量同步）
+    uploads: [],             // 上传队列 [{id,name,percent,status,error,xhr,file}]（v1.4）
+    uploadSeq: 1,            // 上传临时ID序列
     createGroupOpen: false,  // 发起群聊对话框
     createGroupForm: { name: '', selected: [] },
     createGroupError: '',
@@ -388,8 +390,145 @@
     if (btn) btn.onclick = cancelReply;
   }
 
-  /* ================= 消息操作菜单（长按 / 右键，v1.4） =================
-   * 规则：2 分钟内显示「撤回」（仅自己的消息）；超时菜单项变「删除」（只删自己侧，
+  /* ================= 消息附件上传（图片 / 文件，v1.4） =================
+   * 流程：选择文件 → 鉴权接口上传（进度条 / 失败重试）→ 成功后立即以
+   * attachment_id 发消息。上传目录禁直出，展示/下载全部走鉴权接口。
+   * 上传开关（upload.enabled）由后台控制，关闭时附件按钮隐藏。 */
+
+  const TEXT_PREVIEW_EXTS = ['txt', 'md', 'csv', 'json', 'js', 'css', 'log', 'xml', 'yml', 'yaml'];
+
+  function uploadEnabled() {
+    const v = Number((state.settings || {})['upload.enabled']);
+    return Number.isFinite(v) ? v === 1 : true;
+  }
+
+  /** 文件大小人性化显示 */
+  function fmtSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(2) + ' MB';
+  }
+
+  /** 附件按钮（输入区）：enabled 才渲染 */
+  function attachBtnHtml() {
+    if (!uploadEnabled()) return '';
+    return `
+      <button class="icon-button" id="attach-btn" title="发送图片 / 文件">${icon('upload')}</button>
+      <input type="file" id="attach-file" hidden multiple>
+    `;
+  }
+
+  function renderUploadPanel() {
+    const area = document.querySelector('.input-area');
+    if (!area) return;
+    let panel = area.querySelector('.upload-panel');
+    const items = state.uploads;
+    if (items.length === 0) {
+      if (panel) panel.remove();
+      return;
+    }
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.className = 'upload-panel';
+      area.insertBefore(panel, area.querySelector('.input-field'));
+    }
+    panel.innerHTML = items.map((u) => `
+      <div class="upload-item" data-up-id="${u.id}">
+        <span class="up-name">${esc(u.name)}</span>
+        ${u.status === 'uploading' ? `<span class="up-bar"><i style="width:${u.percent}%"></i></span><span class="up-status">${u.percent}%</span>`
+          : u.status === 'error' ? `<span class="up-status err" title="${esc(u.error || '')}">失败</span><button type="button" class="up-retry" data-up-retry="${u.id}">重试</button>`
+          : `<span class="up-status">处理中…</span>`}
+      </div>
+    `).join('');
+    panel.querySelectorAll('[data-up-retry]').forEach((btn) => {
+      btn.onclick = () => retryUpload(Number(btn.dataset.upRetry));
+    });
+  }
+
+  /** 发起上传（XHR 支持进度）；成功后自动发送附件消息 */
+  function startUpload(file) {
+    if (!uploadEnabled()) {
+      toast('管理员已关闭文件上传', 'error');
+      return;
+    }
+    const tempId = state.uploadSeq++;
+    const item = { id: tempId, name: file.name, percent: 0, status: 'uploading', error: '', xhr: null, file };
+    state.uploads.push(item);
+    renderUploadPanel();
+    doUpload(item);
+  }
+
+  function doUpload(item) {
+    const fd = new FormData();
+    fd.append('file', item.file);
+    const url = REWRITE ? API_BASE + R.uploadMessage : API_BASE + '?route=' + encodeURIComponent(R.uploadMessage);
+    const xhr = new XMLHttpRequest();
+    item.xhr = xhr;
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener('progress', (e) => {
+      if (e.lengthComputable) {
+        item.percent = Math.min(99, Math.round((e.loaded / e.total) * 100));
+        renderUploadPanel();
+      }
+    });
+    xhr.addEventListener('load', () => {
+      let json = null;
+      try { json = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON */ }
+      if (xhr.status === 200 && json && json.code === 0) {
+        item.percent = 100;
+        state.uploads = state.uploads.filter((x) => x.id !== item.id);
+        renderUploadPanel();
+        sendAttachmentMessage(json.data.attachment);
+      } else {
+        item.status = 'error';
+        item.error = (json && json.message) || ('上传失败（HTTP ' + xhr.status + '）');
+        renderUploadPanel();
+      }
+    });
+    xhr.addEventListener('error', () => {
+      item.status = 'error';
+      item.error = '网络错误';
+      renderUploadPanel();
+    });
+    xhr.send(fd);
+  }
+
+  function retryUpload(tempId) {
+    const item = state.uploads.find((x) => x.id === tempId);
+    if (!item) return;
+    item.status = 'uploading';
+    item.error = '';
+    item.percent = 0;
+    renderUploadPanel();
+    doUpload(item);
+  }
+
+  /** 附件消息发送（图片 / 文件）：成功后立即渲染返回的完整消息 */
+  async function sendAttachmentMessage(att) {
+    if (!state.selectedId) {
+      toast('请先选择一个会话', 'error');
+      return;
+    }
+    try {
+      const body = { attachment_id: att.id, client_msg_id: genClientId() };
+      const url = state.selectedType === 'group'
+        ? (body.group_id = state.selectedId, R.groupMessages)
+        : (body.peer_id = state.selectedId, R.messages);
+      const data = await api(url, { method: 'POST', body });
+      const m = data.message;
+      if (appendMessage(m)) {
+        renderMessagesArea();
+        updateConvPreview(m);
+        scrollToBottom(true);
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  /* ================= 消息操作菜单（长按 / 右键，v1.4） =================   * 规则：2 分钟内显示「撤回」（仅自己的消息）；超时菜单项变「删除」（只删自己侧，
    * 不影响对方）；引用对所有可见消息开放。手机端长按弹菜单，PC 端右键弹菜单。 */
 
   const msgMenu = { el: null, touchSuppressed: 0 };
@@ -576,13 +715,124 @@
     const avatar = `<img class="bubble-avatar" src="${esc(msgAvatarUrl(m))}" alt="" title="查看明信片" data-postcard-user="${m.sender_id}" onerror="this.src='${DEFAULT_AVATAR}'">`;
     const nameHtml = isGroup && !mine
       ? `<div class="bubble-name">${esc(m.sender_name || '')}</div>` : '';
-    // v1.4：已撤回 → 占位提示（不可交互）；未撤回 → 正常气泡（长按/右键出菜单）
-    const bubble = Number(m.is_recalled) === 1
-      ? `<div class="bubble recalled-bubble" title="${esc(fmtFullTime(m.created_at))}">${esc(recallPlaceholder(m))}</div>`
-      : `<div class="bubble" title="${esc(fmtFullTime(m.created_at))}" data-msg-id="${m.id}" data-msg-mine="${mine ? 1 : 0}" data-msg-time="${esc(fmtFullTime(m.created_at))}">${renderContent(m)}</div>`;
+    // v1.4：已撤回 → 占位提示（不可交互）；图片/文件 → 附件气泡；纯文本 → 引用/正文
+    let bubble;
+    if (Number(m.is_recalled) === 1) {
+      bubble = `<div class="bubble recalled-bubble" title="${esc(fmtFullTime(m.created_at))}">${esc(recallPlaceholder(m))}</div>`;
+    } else if (m.msg_type === 'image') {
+      bubble = `<div class="bubble bubble-att" title="${esc(fmtFullTime(m.created_at))}" data-msg-id="${m.id}" data-msg-mine="${mine ? 1 : 0}">${renderImageBubble(m)}</div>`;
+    } else if (m.msg_type === 'file') {
+      bubble = `<div class="bubble bubble-att" title="${esc(fmtFullTime(m.created_at))}" data-msg-id="${m.id}" data-msg-mine="${mine ? 1 : 0}">${renderFileBubble(m)}</div>`;
+    } else {
+      bubble = `<div class="bubble" title="${esc(fmtFullTime(m.created_at))}" data-msg-id="${m.id}" data-msg-mine="${mine ? 1 : 0}" data-msg-time="${esc(fmtFullTime(m.created_at))}">${renderContent(m)}</div>`;
+    }
     return mine
       ? `<div class="bubble-row me">${bubble}${avatar}</div>`
       : `<div class="bubble-row other">${avatar}<div class="bubble-stack">${nameHtml}${bubble}</div></div>`;
+  }
+
+  /** 图片消息气泡：优先缩略图，点击灯箱看原图（URL 全部走鉴权接口） */
+  function renderImageBubble(m) {
+    const src = Number(m.att_has_thumb) === 1 ? fileUrl(m.attachment_id, 'thumb') : fileUrl(m.attachment_id, 'inline');
+    const caption = (m.content && m.content !== '[图片]') ? `<div class="img-caption">${esc(m.content)}</div>` : '';
+    return `<img class="msg-image" src="${esc(src)}" alt="${esc(m.att_name || '图片')}" data-image-full="${m.attachment_id}" loading="lazy">${caption}`;
+  }
+
+  /** 文件消息气泡：文件卡片（图标 + 文件名 + 大小/类型 + 下载/预览按钮） */
+  function renderFileBubble(m) {
+    const ext = String(m.att_ext || 'file').toUpperCase();
+    const isText = TEXT_PREVIEW_EXTS.includes(String(m.att_ext || ''));
+    const sizeText = fmtSize(m.att_size);
+    return `
+      <div class="file-card" data-file-id="${m.attachment_id}">
+        <div class="fc-icon">${isText ? icon('web', 22) : icon('upload', 22)}</div>
+        <div class="fc-body">
+          <div class="fc-name" title="${esc(m.att_name || '')}">${esc(m.att_name || '附件')}</div>
+          <div class="fc-meta">${ext} · ${esc(sizeText)}${isText ? ' · 可预览' : ''}</div>
+        </div>
+        <div class="fc-actions">
+          ${isText ? `<button type="button" data-file-preview="${m.attachment_id}" title="预览内容（纯文本渲染，不执行）">${icon('info', 18)}</button>` : ''}
+          <button type="button" data-file-dl="${m.attachment_id}" title="下载">${icon('download', 18)}</button>
+        </div>
+      </div>
+      ${(m.content && !String(m.content).startsWith('[文件')) ? `<div class="img-caption">${esc(m.content)}</div>` : ''}
+    `;
+  }
+
+  /* ---- 灯箱 / 文本预览弹层（v1.4） ---- */
+
+  function openLightbox(attId) {
+    closeOverlays();
+    const el = document.createElement('div');
+    el.className = 'lightbox';
+    el.id = 'overlay-box';
+    el.innerHTML = `<img src="${esc(fileUrl(attId, 'inline'))}" alt="图片">`;
+    el.onclick = closeOverlays;
+    document.body.appendChild(el);
+  }
+
+  /** 纯文本预览（js/txt/md 等）：内容经鉴权接口以 text/plain 拉取，渲染进 <pre>，绝不执行 */
+  async function openTextPreview(attId, name, meta) {
+    closeOverlays();
+    const el = document.createElement('div');
+    el.className = 'text-preview';
+    el.id = 'overlay-box';
+    el.innerHTML = `
+      <div class="tp-box">
+        <div class="tp-head">
+          ${icon('web', 18)}
+          <span>${esc(name || '预览')}</span>
+          <span class="tp-meta">${esc(meta || '纯文本预览（不执行）')}</span>
+          <button type="button" id="tp-close" title="关闭">${icon('close', 18)}</button>
+        </div>
+        <pre class="tp-body">加载中…</pre>
+      </div>
+    `;
+    document.body.appendChild(el);
+    el.addEventListener('click', (e) => { if (e.target === el) closeOverlays(); });
+    document.getElementById('tp-close').onclick = closeOverlays;
+    try {
+      const resp = await fetch(fileUrl(attId, 'inline'), { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const text = await resp.text();
+      const body = el.querySelector('.tp-body');
+      if (body) body.textContent = text.slice(0, 200000);   // 大文件截断展示
+    } catch (e) {
+      const body = el.querySelector('.tp-body');
+      if (body) body.textContent = '预览加载失败：' + e.message;
+    }
+  }
+
+  function closeOverlays() {
+    const el = document.getElementById('overlay-box');
+    if (el) el.remove();
+  }
+
+  /** 附件交互事件委托：图片灯箱 / 文件下载 / 文本预览（绑定一次） */
+  function bindAttachmentDelegates(root) {
+    if (!root || root._attachBound) return;
+    root._attachBound = true;
+    root.addEventListener('click', (e) => {
+      const img = e.target.closest('[data-image-full]');
+      if (img) { openLightbox(Number(img.dataset.imageFull)); return; }
+      const pv = e.target.closest('[data-file-preview]');
+      if (pv) {
+        const card = pv.closest('.file-card');
+        const name = card ? card.querySelector('.fc-name') : null;
+        openTextPreview(Number(pv.dataset.filePreview), name ? name.textContent : '附件', '纯文本预览（不执行）');
+        return;
+      }
+      const dl = e.target.closest('[data-file-dl]');
+      if (dl) {
+        // 触发下载：临时 <a> 带 download 属性走鉴权接口
+        const a = document.createElement('a');
+        a.href = fileUrl(Number(dl.dataset.fileDl), 'download');
+        a.download = '';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    });
   }
 
   function messagesHtml() {
@@ -702,6 +952,7 @@
         <div class="input-field">
           <textarea id="msg-input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行；群聊输入 @ 可选人">${esc(state.draft)}</textarea>
         </div>
+        ${attachBtnHtml()}
         <button class="icon-button" id="send-btn" title="发送">${icon('send')}</button>
       </div>
     `;
@@ -1650,8 +1901,27 @@
     bindPostcardDelegates(app);
     // 消息长按/右键菜单（引用 + 撤回/删除，v1.4，事件委托绑定一次）
     bindMsgMenuDelegates(app);
+    // 附件交互（图片灯箱 / 文件下载 / 文本预览，v1.4）
+    bindAttachmentDelegates(app);
+    bindUploadEvents();
 
     bindDialogEvents();
+  }
+
+  /** 附件按钮事件（每次渲染重绑：file input 被重绘） */
+  function bindUploadEvents() {
+    const btn = document.getElementById('attach-btn');
+    const file = document.getElementById('attach-file');
+    if (btn && file) {
+      btn.onclick = () => file.click();
+      file.addEventListener('change', () => {
+        if (file.files && file.files.length) {
+          Array.from(file.files).forEach(startUpload);
+          file.value = '';
+        }
+      });
+    }
+    renderUploadPanel();
   }
 
   /** 查看明信片的事件委托（根节点级，PC/移动端共用，重绘后无需重绑） */
@@ -1973,6 +2243,7 @@
             <div class="input-field">
               <textarea id="msg-input" rows="1" placeholder="输入消息，Enter 发送${isGroup ? '；@ 可选人' : ''}">${esc(state.draft)}</textarea>
             </div>
+            ${attachBtnHtml()}
             <button class="icon-button" id="send-btn" title="发送">${icon('send')}</button>
           </div>
         </div>
@@ -2009,6 +2280,8 @@
     }
     bindPostcardDelegates(app);
     bindMsgMenuDelegates(app);
+    bindAttachmentDelegates(app);
+    bindUploadEvents();
     bindDialogEvents();
   }
 

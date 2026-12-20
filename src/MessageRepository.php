@@ -13,9 +13,11 @@ declare(strict_types=1);
  */
 final class MessageRepository
 {
-    /** 消息公共字段（JOIN 发送者登录ID/展示名/头像，气泡头像展示用；v1.4 含撤回/类型/附件） */
+    /** 消息公共字段（JOIN 发送者信息与附件元数据，气泡头像/附件卡片展示用；v1.4 含撤回/类型/附件） */
     private const FIELDS =
-        'm.id, m.sender_id, m.receiver_id, m.content, m.msg_type, m.attachment_id, m.is_read, m.is_recalled, m.recalled_at, m.status, m.client_msg_id, m.created_at, u.userid AS sender_userid, u.username AS sender_name, u.avatar AS sender_avatar';
+        'm.id, m.sender_id, m.receiver_id, m.content, m.msg_type, m.attachment_id, m.is_read, m.is_recalled, m.recalled_at, m.status, m.client_msg_id, m.created_at,'
+        . ' u.userid AS sender_userid, u.username AS sender_name, u.avatar AS sender_avatar,'
+        . ' a.orig_name AS att_name, a.ext AS att_ext, a.mime AS att_mime, a.size AS att_size, a.is_image AS att_is_image, (a.thumb_name IS NOT NULL) AS att_has_thumb';
 
     /**
      * 「仅删自己侧」可见性条件（v1.4）：消息对自己可见 = 自己未单侧删除。
@@ -60,6 +62,7 @@ final class MessageRepository
         $stmt = Db::pdo()->prepare(
             'SELECT ' . self::FIELDS . '
              FROM messages m JOIN users u ON u.id = m.sender_id
+             LEFT JOIN attachments a ON a.id = m.attachment_id
              WHERE m.id = ? LIMIT 1'
         );
         $stmt->execute([$id]);
@@ -72,6 +75,7 @@ final class MessageRepository
         $stmt = Db::pdo()->prepare(
             'SELECT ' . self::FIELDS . '
              FROM messages m JOIN users u ON u.id = m.sender_id
+             LEFT JOIN attachments a ON a.id = m.attachment_id
              WHERE ((m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?))
                AND m.is_deleted = 0
                AND ' . self::VISIBLE_TO_ME . '
@@ -91,6 +95,7 @@ final class MessageRepository
         $stmt = Db::pdo()->prepare(
             'SELECT ' . self::FIELDS . '
              FROM messages m JOIN users u ON u.id = m.sender_id
+             LEFT JOIN attachments a ON a.id = m.attachment_id
              WHERE ((m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?))
                AND m.id > ? AND m.is_deleted = 0
                AND ' . self::VISIBLE_TO_ME . '

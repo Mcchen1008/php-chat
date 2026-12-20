@@ -16,6 +16,7 @@ final class GroupMessageRepository
     /** 消息公共字段（JOIN 发送者信息；v1.4 含撤回/类型/附件） */
     private const FIELDS =
         'm.id, m.group_id, m.sender_id, m.content, m.msg_type, m.attachment_id, m.is_recalled, m.recalled_at, m.status, m.client_msg_id, m.created_at,'
+        . ' a.orig_name AS att_name, a.ext AS att_ext, a.mime AS att_mime, a.size AS att_size, a.is_image AS att_is_image, (a.thumb_name IS NOT NULL) AS att_has_thumb,'
         . ' u.userid AS sender_userid, u.username AS sender_name, u.avatar AS sender_avatar';
 
     /**
@@ -58,6 +59,7 @@ final class GroupMessageRepository
         $stmt = Db::pdo()->prepare(
             'SELECT ' . self::FIELDS . '
              FROM group_messages m JOIN users u ON u.id = m.sender_id
+             LEFT JOIN attachments a ON a.id = m.attachment_id
              WHERE m.id = ? LIMIT 1'
         );
         $stmt->execute([$id]);
@@ -70,6 +72,7 @@ final class GroupMessageRepository
         $stmt = Db::pdo()->prepare(
             'SELECT ' . self::FIELDS . '
              FROM group_messages m JOIN users u ON u.id = m.sender_id
+             LEFT JOIN attachments a ON a.id = m.attachment_id
              LEFT JOIN group_message_deletes d ON d.message_id = m.id AND d.user_id = ?
              WHERE m.group_id = ? AND m.is_deleted = 0 AND d.id IS NULL
              ORDER BY m.id DESC
@@ -85,6 +88,7 @@ final class GroupMessageRepository
         $stmt = Db::pdo()->prepare(
             'SELECT ' . self::FIELDS . '
              FROM group_messages m JOIN users u ON u.id = m.sender_id
+             LEFT JOIN attachments a ON a.id = m.attachment_id
              LEFT JOIN group_message_deletes d ON d.message_id = m.id AND d.user_id = ?
              WHERE m.group_id = ? AND m.id > ? AND m.is_deleted = 0 AND d.id IS NULL
              ORDER BY m.id ASC
