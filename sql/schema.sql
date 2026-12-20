@@ -4,7 +4,10 @@
 -- 扩展点说明见 docs/QUEUE-EXTENSION.md
 -- v1.4（P0）：新增 改密版本号/密码重置通知（users）、消息类型/附件/撤回/单侧删除
 --           （messages / group_messages）、附件表、群消息单侧删除表、邀请码表、
---           实时推送令牌表、找回限流表、操作日志表；存量升级见 sql/migrate-v1.4-p0.sql
+--           实时推送令牌表、找回限流表、操作日志表
+-- v1.5（P0.5）：users 新增 email_verified / last_seen_at；新增 邮件发送日志表、
+--           邮箱验证码表（注册验证 / 改密验证 / 邮件找回密码）
+-- 存量升级：v1.4 → v1.5 见 sql/migrate-v1.5-p05.sql
 -- =============================================================
 
 -- 用户表
@@ -24,6 +27,8 @@ CREATE TABLE IF NOT EXISTS users (
   pwd_version   INT UNSIGNED     NOT NULL DEFAULT 0 COMMENT '密码版本号（v1.4）：修改/重置密码时 +1，所有旧会话凭此立即失效（强制重新登录）',
   last_reset_at DATETIME         NULL DEFAULT NULL COMMENT '最近一次密码被重置的时间（v1.4，找回/管理员重置时写入，站内通知用）',
   reset_notice_seen TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '密码重置通知是否已读（v1.4）：0 待提示 / 1 无需提示',
+  email_verified TINYINT(1)      NOT NULL DEFAULT 1 COMMENT '邮箱已验证（v1.5）：注册邮箱验证开启时新用户为 0，验证通过置 1；未验证账号按后台策略限制登录或发言',
+  last_seen_at  DATETIME         NULL DEFAULT NULL COMMENT '最近活跃时间（v1.5，离线消息邮件提醒的时间窗口判断用）',
   created_at    DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '注册时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_users_userid (userid),
@@ -250,3 +255,41 @@ CREATE TABLE IF NOT EXISTS op_logs (
   KEY idx_op_action (action, id),
   KEY idx_op_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='操作日志表（v1.4）';
+
+-- =============================================================
+-- v1.5（P0.5）新增表：邮件通道 / 邮箱验证
+-- =============================================================
+
+-- 邮件发送日志（通道、收件人、模板、时间、成功/失败、失败原因，管理后台可查）
+CREATE TABLE IF NOT EXISTS mail_logs (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '日志ID',
+  channel    VARCHAR(20)     NOT NULL DEFAULT 'direct' COMMENT '发送通道：direct（PHP 原生 SMTP）/ chatserver（Rust 代发）',
+  template   VARCHAR(50)     NOT NULL DEFAULT '' COMMENT '邮件模板键（register_verify / password_reset / custom 等）',
+  to_email   VARCHAR(120)    NOT NULL COMMENT '收件人邮箱',
+  subject    VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '邮件主题',
+  status     VARCHAR(10)     NOT NULL DEFAULT 'failed' COMMENT '发送结果：success / failed / skipped（限流或未配置跳过）',
+  error      VARCHAR(500)    NULL DEFAULT NULL COMMENT '失败原因',
+  ip         VARCHAR(45)     NOT NULL DEFAULT '' COMMENT '触发来源 IP',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发送时间',
+  PRIMARY KEY (id),
+  KEY idx_ml_to (to_email, created_at),
+  KEY idx_ml_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='邮件发送日志表（v1.5）';
+
+-- 邮箱验证码 / 令牌（一次性，带过期与失败次数锁定；注册验证 / 改密验证 / 邮件找回密码）
+CREATE TABLE IF NOT EXISTS email_verifications (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记录ID',
+  purpose    VARCHAR(30)     NOT NULL COMMENT '用途：register 注册验证 / password_change 改密验证 / password_reset 找回密码',
+  user_id    INT UNSIGNED    NULL DEFAULT NULL COMMENT '关联用户ID（注册场景在用户创建后回填）',
+  email      VARCHAR(120)    NOT NULL COMMENT '收件邮箱',
+  code_hash  CHAR(64)        NOT NULL COMMENT '验证码/令牌哈希（sha256，不存明文，防库泄露枚举）',
+  attempts   TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已失败尝试次数（达到后台阈值即作废，防暴力枚举）',
+  expires_at DATETIME        NOT NULL COMMENT '过期时间（后台可配）',
+  used_at    DATETIME        NULL DEFAULT NULL COMMENT '使用时间（非空即已消费，一次性）',
+  ip         VARCHAR(45)     NOT NULL DEFAULT '' COMMENT '签发来源 IP',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '签发时间',
+  PRIMARY KEY (id),
+  KEY idx_ev_email (email, purpose, created_at),
+  KEY idx_ev_user (user_id, purpose),
+  CONSTRAINT fk_ev_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='邮箱验证码表（v1.5，一次性令牌）';

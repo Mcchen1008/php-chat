@@ -30,3 +30,6 @@ require_once __DIR__ . '/GroupRepository.php';
 require_once __DIR__ . '/GroupMessageRepository.php';
 require_once __DIR__ . '/InviteRepository.php';
 require_once __DIR__ . '/Uploader.php';
+require_once __DIR__ . '/Mail/SmtpClient.php';
+require_once __DIR__ . '/Mail/MailManager.php';
+require_once __DIR__ . '/Mail/EmailVerification.php';
