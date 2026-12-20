@@ -44,6 +44,8 @@
     pwdDialogOpen: false,    // 修改密码对话框（v1.4）
     pwdError: '',
     pwdSubmitting: false,
+    pwdEmailCode: '',        // 改密邮箱验证码（v1.5：改密邮箱验证开启时使用）
+    pwdCodeSent: false,      // 验证码已发送标记
     messages: [],
     msgIds: new Set(),       // 消息 id 去重集合
     lastId: 0,               // 已加载最大消息 id（增量拉取游标 after_id）
@@ -1698,6 +1700,15 @@
             <label>确认新密码</label>
             <input id="pwd-confirm" type="password" autocomplete="new-password" placeholder="再次输入新密码">
           </div>
+          ${state.settings && state.settings['account.change_password_email_verify'] === '1' ? `
+            <div class="form-field">
+              <label>邮箱验证码</label>
+              <div style="display:flex;gap:8px;">
+                <input id="pwd-email-code" type="text" placeholder="6 位验证码" value="${esc(state.pwdEmailCode)}" style="flex:1;">
+                <button class="md-btn tonal small" id="pwd-send-code" type="button" ${state.pwdCodeSent ? 'disabled' : ''}>${state.pwdCodeSent ? '已发送' : '获取验证码'}</button>
+              </div>
+            </div>
+          ` : ''}
           <div class="inline-error" id="pwd-error">${esc(state.pwdError)}</div>
           <div class="dialog-actions">
             <button class="md-btn text" id="pwd-cancel">取消</button>
@@ -1706,6 +1717,24 @@
         </div>
       </div>
     `;
+  }
+
+  /** 改密邮箱验证是否开启（v1.5） */
+  function pwdEmailVerifyOn() {
+    return state.settings && state.settings['account.change_password_email_verify'] === '1';
+  }
+
+  /** 发送改密验证码（v1.5：邮箱验证开启时使用） */
+  async function sendPwdEmailCode() {
+    if (state.pwdCodeSent) return;
+    try {
+      const data = await api('account/password/email-code', { method: 'POST', body: {} });
+      state.pwdCodeSent = true;
+      toast('验证邮件已发送' + (data && data.email_masked ? '至 ' + data.email_masked : ''), 'success');
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   async function submitChangePassword() {
@@ -1722,14 +1751,30 @@
     if (newPw.length < 6 || newPw.length > 64) { state.pwdError = '新密码长度需在 6 - 64 位之间'; if (errEl) errEl.textContent = state.pwdError; return; }
     if (newPw !== confirmPw) { state.pwdError = '两次输入的新密码不一致'; if (errEl) errEl.textContent = state.pwdError; return; }
     if (newPw === oldPw) { state.pwdError = '新密码不能与旧密码相同'; if (errEl) errEl.textContent = state.pwdError; return; }
+    // v1.5：改密邮箱验证开启时，先获取验证码（首次提交自动发码），再带码提交
+    let emailCode = '';
+    if (pwdEmailVerifyOn()) {
+      const codeEl = document.getElementById('pwd-email-code');
+      emailCode = codeEl ? codeEl.value.trim() : '';
+      if (!emailCode) {
+        if (!state.pwdCodeSent) {
+          await sendPwdEmailCode();
+          state.pwdError = '验证码已发送到你的邮箱，请查收后填入';
+          if (errEl) errEl.textContent = state.pwdError;
+          return;
+        }
+        state.pwdError = '请输入邮箱验证码';
+        if (errEl) errEl.textContent = state.pwdError;
+        return;
+      }
+    }
     state.pwdSubmitting = true;
     const btn = document.getElementById('pwd-submit');
     if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
     try {
-      const data = await api(R.accountPassword, {
-        method: 'POST',
-        body: { old_password: oldPw, new_password: newPw },
-      });
+      const body = { old_password: oldPw, new_password: newPw };
+      if (pwdEmailVerifyOn() && emailCode) body.email_code = emailCode;
+      const data = await api(R.accountPassword, { method: 'POST', body });
       toast(data && data.message ? data.message : '密码已修改，请重新登录', 'success');
       // 改密成功不保留登录状态：旧会话已失效，跳转登录页
       location.href = PAGE_URL.login;
@@ -1766,6 +1811,10 @@
         meter.className = 'pwd-strength ' + (s.cls || '');
       });
     }
+    const sendCode = document.getElementById('pwd-send-code');
+    if (sendCode) sendCode.onclick = sendPwdEmailCode;
+    const codeInput = document.getElementById('pwd-email-code');
+    if (codeInput) codeInput.addEventListener('input', () => { state.pwdEmailCode = codeInput.value; });
   }
 
   /* ================= @ 提及面板（v1.3，仅群聊） =================
