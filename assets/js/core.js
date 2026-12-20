@@ -27,6 +27,7 @@ const API_ROUTES = {
   register:     'auth/register',        // POST：自助注册（off/invite/open，v1.4）
   recoverStatus:   'recover/status',    // GET：找回密码开关探测（公开，Beta，v1.4）
   recoverPassword: 'recover/password',  // POST：找回密码直接改密（限流+日志+强制重登，v1.4）
+  realtimeToken:   'realtime/token',    // GET：以登录态换取一次性 WS 连接令牌（v1.4）
   accountPassword: 'account/password',           // POST：自助修改密码（成功后强制重登，v1.4）
   resetNoticeAck:  'account/reset-notice/ack',   // POST：密码重置站内通知标记已读（v1.4）
   // 用户搜索（邀请好友）

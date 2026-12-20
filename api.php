@@ -601,6 +601,25 @@ try {
         ]);
     }
 
+    // ==================== 实时推送（v1.4） ====================
+    // 以登录态换取一次性 WS 连接令牌（5 分钟有效、用后即删），前端据此建立长连接。
+    // realtime.enabled 关闭时拒绝（前端也不建立连接，仅轮询）。
+    if ($route === 'realtime/token' && $method === 'GET') {
+        $me = Auth::requireUser();
+        if (!SettingRepository::flag('realtime.enabled')) {
+            throw AppException::forbidden('实时推送已关闭');
+        }
+        Db::pdo()->prepare('DELETE FROM realtime_tokens WHERE expires_at < NOW(3)')->execute();
+        $token = bin2hex(random_bytes(32));
+        Db::pdo()->prepare(
+            'INSERT INTO realtime_tokens (token, user_id, expires_at) VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL 5 MINUTE))'
+        )->execute([$token, (int)$me['id']]);
+        Response::ok([
+            'token' => $token,
+            'port'  => (int)(Config::get('realtime.port', 8081) ?: 8081),
+        ]);
+    }
+
     // ==================== 好友会话设置（v1.3：置顶 / 免打扰 / 拉黑） ====================
     // 前端统一使用 is_blocked 表达「拉黑」，这里归一为好友表的 is_blacklisted 字段
     if ($route === 'friends/settings' && $method === 'POST') {

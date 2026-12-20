@@ -195,20 +195,147 @@
   }
 
   /**
-   * 异步同步（v1.3）：定时轮询增量拉取。
+   * 已加载消息的状态合并（v1.4）：撤回 → 占位；审核删除/自己单侧删除 → 移除。
+   * 轮询（since 游标）与长连接推送（update 事件）共用，按 id 幂等合并。
+   */
+  function applyUpdateRows(rows) {
+    let changed = 0;
+    (rows || []).forEach((u) => {
+      const idx = state.messages.findIndex((x) => Number(x.id) === Number(u.id));
+      if (idx === -1) return;
+      const m = state.messages[idx];
+      if (Number(u.is_recalled) === 1 && Number(m.is_recalled) !== 1) {
+        m.is_recalled = 1;
+        m.recalled_at = u.recalled_at || null;
+        changed++;
+      } else if (Number(u.is_deleted) === 1) {
+        state.messages.splice(idx, 1);
+        state.msgIds.delete(Number(u.id));
+        changed++;
+      }
+    });
+    return changed;
+  }
+
+  /**
+   * 异步同步（v1.3）：定时轮询增量拉取 —— 始终保留，作为长连接的断线补偿。
    *  - 会话列表 + 全局红点角标：每轮都刷新；
-   *  - 当前打开的会话：按 after_id 游标增量拉取新消息，到达即渲染；
-   *  - 页面隐藏（document.hidden）时跳过，回来时立即补一轮；
-   *  - 断线/失败静默，下一轮自动重试；被 401/封禁踢出时跳登录页。
-   *  接入消息队列/长连接后，本方法保留作为断线补偿（见 docs/QUEUE-EXTENSION.md）。
+   *  - 当前打开的会话：按 after_id 游标增量拉取新消息 + since 游标拉状态变化；
+   *  - 轮询间隔由后台配置（realtime.poll_interval，默认 3 秒）；
+   *  - 页面隐藏（document.hidden）时跳过，回来时立即补一轮（降级保留）；
+   *  - 长连接在线时新消息由 WS 秒达，轮询仅作兜底对账。
    */
   let pollTimer = null;
   function startPolling() {
     if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(pollOnce, 3000);
+    const interval = Math.max(1, Number((state.settings || {})['realtime.poll_interval']) || 3) * 1000;
+    pollTimer = setInterval(pollOnce, interval);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) pollOnce();
     });
+  }
+
+  /* ================= 实时推送（WebSocket 长连接，v1.4） =================
+   * 目标：在线即收、秒达。登录态换一次性令牌（realtime/token）→ 建立 WS 连接 →
+   * 服务端推送新消息/状态变化/未读角标。断线自动重连（3s 起步退避）；
+   * 3 秒轮询始终保留作断线补偿（见 startPolling），消息按 id 去重不重不漏。 */
+
+  const wsState = { sock: null, retries: 0, timer: null, closed: false };
+
+  function realtimeEnabled() {
+    const v = Number((state.settings || {})['realtime.enabled']);
+    return Number.isFinite(v) ? v === 1 : true;
+  }
+
+  function startRealtime() {
+    if (!realtimeEnabled() || typeof WebSocket === 'undefined') return;
+    wsState.closed = false;
+    api(R.realtimeToken)
+      .then((data) => {
+        if (wsState.closed) return;
+        connectWs(data.token, Number(data.port) || 8081);
+      })
+      .catch(() => scheduleReconnect());   // 换 token 失败退避重试
+  }
+
+  function connectWs(token, port) {
+    try {
+      const sock = new WebSocket('ws://' + location.hostname + ':' + port + '/');
+      wsState.sock = sock;
+      sock.onopen = () => {
+        sock.send(JSON.stringify({ type: 'auth', token }));
+      };
+      sock.onmessage = (e) => {
+        try { handleWsEvent(JSON.parse(e.data)); } catch (err) { /* 非 JSON 忽略 */ }
+      };
+      sock.onclose = () => {
+        wsState.sock = null;
+        scheduleReconnect();
+      };
+      sock.onerror = () => { /* onclose 会跟着触发，统一在 onclose 重连 */ };
+    } catch (e) {
+      scheduleReconnect();
+    }
+  }
+
+  function scheduleReconnect() {
+    if (wsState.closed || wsState.timer) return;
+    wsState.retries = Math.min(wsState.retries + 1, 6);
+    const delay = Math.min(1000 * Math.pow(2, wsState.retries), 30000);   // 2s 起步、上限 30s
+    wsState.timer = setTimeout(() => {
+      wsState.timer = null;
+      if (!wsState.closed && realtimeEnabled()) startRealtime();
+    }, delay);
+  }
+
+  /** 长连接事件处理：与轮询同一套合并/去重逻辑 */
+  async function handleWsEvent(ev) {
+    switch (ev.type) {
+      case 'auth_ok':
+        wsState.retries = 0;   // 连接健康，重置退避
+        break;
+      case 'message': {
+        const m = ev.message;
+        if (!m || !m.id) break;
+        const isCurrent = ev.scope === 'group'
+          ? (state.selectedType === 'group' && Number(state.selectedId) === Number(m.group_id))
+          : (state.selectedType === 'friend'
+            && Number(state.selectedId) === Number(m.sender_id !== state.me.id ? m.sender_id : m.receiver_id));
+        if (isCurrent) {
+          if (appendMessage(m)) {
+            renderMessagesArea();
+            markRead();
+            updateConvPreview(m);
+            scrollToBottom(nearBottom());
+          }
+        } else {
+          // 非当前会话：刷新会话列表与红点（新消息/群消息到达）
+          loadConversations().then(renderListArea).catch(() => {});
+          loadBadges().then(renderBadges).catch(() => {});
+        }
+        break;
+      }
+      case 'update': {
+        // 撤回/审核删除：仅当前会话的气泡需要立即变化；非当前会话靠下一轮轮询对账
+        if ((ev.scope === 'group') === (state.selectedType === 'group')) {
+          const changed = applyUpdateRows(ev.items);
+          if (changed) renderMessagesArea();
+        }
+        break;
+      }
+      case 'unread':
+        state.badges = { unread: Number(ev.unread) || 0, requests: Number(ev.requests) || 0 };
+        renderBadges();
+        break;
+      case 'auth_fail':
+        // 令牌失效：重走一遍换 token 流程（退避）
+        if (wsState.sock) { try { wsState.sock.close(); } catch (e) { /* 忽略 */ } }
+        break;
+      case 'pong':
+        break;
+      default:
+        break;
+    }
   }
 
   function nearBottom() {
@@ -233,23 +360,9 @@
           ? await api(R.groupMessages, { query: Object.assign({ group_id: state.selectedId }, query) })
           : await api(R.messages, { query: Object.assign({ peer_id: state.selectedId }, query) });
         if (data.sync_time) state.syncTime = data.sync_time;
-        let added = 0, changed = 0;
+        let added = 0;
         (data.messages || []).forEach((m) => { if (appendMessage(m)) added++; });
-        // v1.4：已加载消息的状态变化 → 占位/移除（客户端按 id 合并，重复下发无副作用）
-        (data.updated || []).forEach((u) => {
-          const idx = state.messages.findIndex((x) => Number(x.id) === Number(u.id));
-          if (idx === -1) return;
-          const m = state.messages[idx];
-          if (Number(u.is_recalled) === 1 && Number(m.is_recalled) !== 1) {
-            m.is_recalled = 1;
-            m.recalled_at = u.recalled_at || null;
-            changed++;
-          } else if (Number(u.is_deleted) === 1) {
-            state.messages.splice(idx, 1);
-            state.msgIds.delete(Number(u.id));
-            changed++;
-          }
-        });
+        const changed = applyUpdateRows(data.updated);
         if (added || changed) {
           renderMessagesArea();
           if (added) { markRead(); scrollToBottom(nearBottom()); }
@@ -2332,7 +2445,8 @@
       if (state.isMobile && state.selectedId) state.mobileView = 'chat';
     }
     render();
-    // 异步同步：启动轮询（新消息/红点自动到达，无需手动刷新）
+    // 异步同步：长连接实时推送 + 轮询兜底（v1.4）
+    startRealtime();
     startPolling();
 
     // 窗口尺寸变化时切换 PC / 移动端布局
