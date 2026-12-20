@@ -81,7 +81,6 @@ jobs:
             -e MYSQL_ROOT_PASSWORD=root-internal \
             -e MYSQL_DATABASE=php_chat -e MYSQL_USER=phpchat -e MYSQL_PASSWORD=testpass \
             mysql:8.0 >/dev/null
-          sleep 25
           docker run -d --name app-test --network healthnet -p 127.0.0.1:8088:80 \
             -e IMCHAT_DB_HOST=mysql-test -e IMCHAT_DB_PORT=3306 \
             -e IMCHAT_DB_NAME=php_chat -e IMCHAT_DB_USER=phpchat -e IMCHAT_DB_PASS=testpass \
@@ -90,8 +89,17 @@ jobs:
             -e CHATSERVER_DB_HOST=mysql-test -e CHATSERVER_DB_PORT=3306 \
             -e CHATSERVER_DB_NAME=php_chat -e CHATSERVER_DB_USER=phpchat -e CHATSERVER_DB_PASS=testpass \
             "$IMAGE_TAG" >/dev/null
-          sleep 10
-          curl -fsS "http://127.0.0.1:8088/api.php?route=settings/public" >/dev/null || (docker logs app-test && exit 1)
+          # 轮询等待：entrypoint 需要等 MySQL 就绪 + 自动初始化 + supervisord 拉起 Nginx（最长 5 分钟）
+          ok=""
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:8088/api.php?route=settings/public" >/dev/null 2>&1; then ok=1; break; fi
+            sleep 5
+          done
+          if [ -z "$ok" ]; then
+            echo "健康检查超时，容器日志："
+            docker logs --tail 50 app-test
+            exit 1
+          fi
           echo "健康检查通过：自动初始化 + Nginx 入口 + PHP 探活 OK"
           docker rm -f app-test mysql-test >/dev/null 2>&1 || true
           docker network rm healthnet >/dev/null 2>&1 || true
