@@ -161,7 +161,7 @@ const Postcard = {
     return this._frame(`
       <div class="postcard-hero group">
         ${g.avatar
-          ? `<img class="postcard-avatar" src="${esc(g.avatar)}" alt="">`
+          ? `<img class="postcard-avatar" src="${esc(assetUrl(g.avatar))}" alt="">`
           : `<div class="postcard-avatar group-avatar">${icon('group', 44)}</div>`}
         <div class="postcard-name">${esc(g.name)}</div>
         <div class="postcard-sub">群ID #${g.id} · 群主 ${esc(g.owner_name || '')} · ${Number(g.member_count || 0)} 名成员</div>

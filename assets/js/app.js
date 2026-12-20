@@ -683,8 +683,8 @@
           <div class="section-title">群信息${isOwner ? '（群主可修改）' : ''}</div>
           <div class="group-avatar-row">
             ${g.avatar
-              ? `<img class="group-avatar-big" src="${esc(g.avatar)}" alt="">`
-              : `<div class="group-avatar-big">${icon('group', 34)}</div>`}
+              ? `<img class="group-avatar-big" src="${esc(assetUrl(g.avatar))}" alt="" title="查看群明信片" data-postcard-group="${g.id}" style="cursor:pointer;">`
+              : `<div class="group-avatar-big" title="查看群明信片" data-postcard-group="${g.id}" style="cursor:pointer;">${icon('group', 34)}</div>`}
             <div class="info">
               ${isOwner
                 ? `<input id="gp-name" value="${esc(g.name)}" placeholder="群名称" maxlength="64">`
@@ -746,6 +746,7 @@
 
           <div class="inline-error" id="gp-error"></div>
           <div class="dialog-actions">
+            <button class="md-btn tonal" id="gp-postcard-btn">${icon('info', 18)} 查看明信片</button>
             ${!isOwner ? `<button class="md-btn tonal" id="gp-leave">${icon('exit_to_app', 18)} 退出群聊</button>` : ''}
             ${isOwner ? `<button class="md-btn text danger" id="gp-dissolve">${icon('delete', 18)} 解散群聊</button>` : ''}
             <span class="spacer" style="flex:1;"></span>
@@ -1239,6 +1240,11 @@
       const el = e.target.closest('[data-postcard-user]');
       if (el && el.dataset.postcardUser) {
         Postcard.show('user', Number(el.dataset.postcardUser));
+        return;
+      }
+      const gp = e.target.closest('[data-postcard-group]');
+      if (gp && gp.dataset.postcardGroup) {
+        Postcard.show('group', Number(gp.dataset.postcardGroup));
       }
     });
   }
@@ -1291,6 +1297,15 @@
         state.convPanelOpen = false;
         render();
         Postcard.show('user', state.selectedId);
+      };
+
+      // 群：查看群明信片（v1.3 补充缺失入口）
+      const gpPostcard = document.getElementById('gp-postcard-btn');
+      if (gpPostcard) gpPostcard.onclick = () => {
+        const gid = state.selectedType === 'group' ? state.selectedId : 0;
+        state.convPanelOpen = false;
+        render();
+        if (gid) Postcard.show('group', gid);
       };
 
       // 群：头像上传 / 保存 / 加人 / 移人 / 退出 / 解散
