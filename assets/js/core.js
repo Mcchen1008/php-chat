@@ -25,8 +25,10 @@ const API_ROUTES = {
   me:       'auth/me',
   registerMode: 'auth/register/mode',   // GET：注册模式探测（公开，v1.4）
   register:     'auth/register',        // POST：自助注册（off/invite/open，v1.4）
-  recoverStatus:   'recover/status',    // GET：找回密码开关探测（公开，Beta，v1.4）
-  recoverPassword: 'recover/password',  // POST：找回密码直接改密（限流+日志+强制重登，v1.4）
+  recoverStatus:   'recover/status',    // GET：找回密码开关探测（公开；v1.5 含 email_reset）
+  recoverPassword: 'recover/password',  // POST：Beta 直接改密式找回（email_reset=1 时关闭）
+  recoverPasswordRequest: 'recover/password/request',  // POST：邮件重置·请求邮件（防枚举，v1.5）
+  recoverPasswordConfirm: 'recover/password/confirm',  // POST：邮件重置·验证码重置（一次性，v1.5）
   realtimeToken:   'realtime/token',    // GET：以登录态换取一次性 WS 连接令牌（v1.4）
   accountPassword: 'account/password',           // POST：自助修改密码（成功后强制重登，v1.4）
   resetNoticeAck:  'account/reset-notice/ack',   // POST：密码重置站内通知标记已读（v1.4）
