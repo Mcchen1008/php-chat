@@ -1,9 +1,9 @@
 //! 数据访问：直读 PHP 站点库（只读，绝不反向写配置）。
 //! 鉴权令牌消费（realtime_tokens）是唯一写操作——由 PHP 签发的一次性令牌，用后即删。
 //!
-//! API 约定（mysql_async 0.34）：`use mysql_async::prelude::*;` 提供
-//! `With`（`.with(params)`）与 `Queryable`（`.fetch_all/.first/.execute`）——
-//! SQL 用 `?` 位置占位符，参数用元组。
+//! API 约定（mysql_async 0.34）：`use mysql_async::prelude::*;` 提供 `Queryable`——
+//! `conn.exec_first(sql, params)` / `conn.exec(sql, params)` / `conn.exec_drop(sql, params)`；
+//! SQL 用 `?` 位置占位符，参数为元组。
 
 use mysql_async::prelude::*;
 use mysql_async::Row;
@@ -15,13 +15,12 @@ use crate::config::Config;
 pub type Pool = mysql_async::Pool;
 
 pub fn new_pool(cfg: &Config) -> Pool {
-    let opts = mysql_async::OptsBuilder::new()
+    let opts = mysql_async::OptsBuilder::default()
         .ip_or_hostname(Some(cfg.db_host.clone()))
         .tcp_port(cfg.db_port)
         .user(Some(cfg.db_user.clone()))
         .pass(Some(cfg.db_pass.clone()))
         .db_name(Some(cfg.db_name.clone()))
-        .pool_opts(mysql_async::PoolConstraints::new(2, 12).unwrap_or_default().into())
         .tcp_keepalive(Some(std::time::Duration::from_secs(30)));
     mysql_async::Pool::new(opts)
 }
@@ -58,18 +57,14 @@ pub async fn consume_token(pool: &Pool, cfg: &Config, token: &str) -> Result<Opt
     let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
     let t = cfg.table("realtime_tokens");
     let sql = format!("SELECT id, user_id FROM {t} WHERE token = ? AND expires_at > NOW(3) LIMIT 1");
-    let row: Option<(u64, u64)> = sql
-        .with((token,))
-        .first(&mut conn)
+    let row: Option<(u64, u64)> = conn
+        .exec_first(sql.as_str(), (token,))
         .await
         .map_err(|e| e.to_string())?;
     match row {
         Some((id, uid)) => {
             let del = format!("DELETE FROM {t} WHERE id = ?");
-            del.with((id,))
-                .execute(&mut conn)
-                .await
-                .map_err(|e| e.to_string())?;
+            conn.exec_drop(del.as_str(), (id,)).await.map_err(|e| e.to_string())?;
             Ok(Some(uid))
         }
         None => Ok(None),
@@ -94,9 +89,8 @@ pub async fn private_messages(pool: &Pool, cfg: &Config, uid: u64, after_id: u64
            AND (m.receiver_id <> ? OR m.receiver_deleted = 0) \
          ORDER BY m.id ASC LIMIT 100"
     );
-    let rows: Vec<Row> = sql
-        .with((uid, uid, after_id, uid, uid))
-        .fetch_all(&mut conn)
+    let rows: Vec<Row> = conn
+        .exec(sql.as_str(), (uid, uid, after_id, uid, uid))
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows.into_iter().map(row_to_json).collect())
@@ -105,11 +99,8 @@ pub async fn private_messages(pool: &Pool, cfg: &Config, uid: u64, after_id: u64
 pub async fn max_private_id(pool: &Pool, cfg: &Config) -> Result<u64, String> {
     let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
     let m = cfg.table("messages");
-    let v: Option<u64> = format!("SELECT COALESCE(MAX(id), 0) FROM {m}")
-        .with(())
-        .first(&mut conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let sql = format!("SELECT COALESCE(MAX(id), 0) FROM {m}");
+    let v: Option<u64> = conn.exec_first(sql.as_str(), ()).await.map_err(|e| e.to_string())?;
     Ok(v.unwrap_or(0))
 }
 
@@ -118,11 +109,7 @@ pub async fn my_group_ids(pool: &Pool, cfg: &Config, uid: u64) -> Result<Vec<u64
     let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
     let gm = cfg.table("group_members");
     let sql = format!("SELECT group_id FROM {gm} WHERE user_id = ?");
-    let rows: Vec<u64> = sql
-        .with((uid,))
-        .fetch_all(&mut conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows: Vec<u64> = conn.exec(sql.as_str(), (uid,)).await.map_err(|e| e.to_string())?;
     Ok(rows)
 }
 
@@ -147,9 +134,8 @@ pub async fn group_messages(pool: &Pool, cfg: &Config, uid: u64, group_ids: &[u6
          WHERE m.group_id IN ({ids}) AND m.id > ? AND m.is_deleted = 0 AND d.id IS NULL \
          ORDER BY m.id ASC LIMIT 100"
     );
-    let rows: Vec<Row> = sql
-        .with((uid, after_id))
-        .fetch_all(&mut conn)
+    let rows: Vec<Row> = conn
+        .exec(sql.as_str(), (uid, after_id))
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows.into_iter().map(row_to_json).collect())
@@ -158,11 +144,8 @@ pub async fn group_messages(pool: &Pool, cfg: &Config, uid: u64, group_ids: &[u6
 pub async fn max_group_id(pool: &Pool, cfg: &Config) -> Result<u64, String> {
     let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
     let m = cfg.table("group_messages");
-    let v: Option<u64> = format!("SELECT COALESCE(MAX(id), 0) FROM {m}")
-        .with(())
-        .first(&mut conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let sql = format!("SELECT COALESCE(MAX(id), 0) FROM {m}");
+    let v: Option<u64> = conn.exec_first(sql.as_str(), ()).await.map_err(|e| e.to_string())?;
     Ok(v.unwrap_or(0))
 }
 
@@ -175,9 +158,8 @@ pub async fn private_updates(pool: &Pool, cfg: &Config, uid: u64, since: &str) -
          FROM {m} m WHERE (m.sender_id = ? OR m.receiver_id = ?) \
          AND m.updated_at > ? - INTERVAL 1 SECOND ORDER BY m.id ASC LIMIT 100"
     );
-    let rows: Vec<Row> = sql
-        .with((uid, uid, since))
-        .fetch_all(&mut conn)
+    let rows: Vec<Row> = conn
+        .exec(sql.as_str(), (uid, uid, since))
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows.into_iter().map(row_to_json).collect())
@@ -193,9 +175,8 @@ pub async fn group_updates(pool: &Pool, cfg: &Config, uid: u64, since: &str) -> 
          FROM {m} m JOIN {gm} gm ON gm.group_id = m.group_id AND gm.user_id = ? \
          WHERE m.updated_at > ? - INTERVAL 1 SECOND ORDER BY m.id ASC LIMIT 100"
     );
-    let rows: Vec<Row> = sql
-        .with((uid, since))
-        .fetch_all(&mut conn)
+    let rows: Vec<Row> = conn
+        .exec(sql.as_str(), (uid, since))
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows.into_iter().map(row_to_json).collect())
@@ -203,11 +184,8 @@ pub async fn group_updates(pool: &Pool, cfg: &Config, uid: u64, since: &str) -> 
 
 pub async fn now_ms(pool: &Pool) -> Result<String, String> {
     let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
-    let v: Option<String> = "SELECT DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s.%f')"
-        .with(())
-        .first(&mut conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let sql = "SELECT DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s.%f')";
+    let v: Option<String> = conn.exec_first(sql, ()).await.map_err(|e| e.to_string())?;
     Ok(v.unwrap_or_default())
 }
 
@@ -232,9 +210,8 @@ pub async fn badges(pool: &Pool, cfg: &Config, uid: u64) -> Result<(u64, u64), S
              WHERE g2.id > me.last_read_id AND g2.sender_id <> ? AND g2.is_deleted = 0 AND g2.is_recalled = 0) AS unread, \
            (SELECT COUNT(*) FROM {fr} WHERE to_user_id = ? AND status = 'pending') AS requests"
     );
-    let row: Option<(u64, u64)> = sql
-        .with((uid, uid, uid, uid, uid))
-        .first(&mut conn)
+    let row: Option<(u64, u64)> = conn
+        .exec_first(sql.as_str(), (uid, uid, uid, uid, uid))
         .await
         .map_err(|e| e.to_string())?;
     Ok(row.unwrap_or((0, 0)))
@@ -245,11 +222,7 @@ pub async fn load_settings(pool: &Pool, cfg: &Config) -> Result<Vec<(String, Str
     let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
     let s = cfg.table("settings");
     let sql = format!("SELECT name, value FROM {s}");
-    let rows: Vec<(String, String)> = sql
-        .with(())
-        .fetch_all(&mut conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String)> = conn.exec(sql.as_str(), ()).await.map_err(|e| e.to_string())?;
     debug!(count = rows.len(), "settings loaded");
     Ok(rows)
 }
