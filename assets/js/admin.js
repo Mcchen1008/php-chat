@@ -15,6 +15,7 @@
     mobileView: 'menu',           // 移动端：menu 功能菜单 | panel 具体面板
     activeTab: 'users',           // users 用户管理 | groups 群聊管理 | system 系统设置 | messages 消息审核（v1.3）
                                   // features 功能配置 | invites 邀请码 | logs 操作日志（v1.4）
+                                  // mailtpl 邮件模板 | maillogs 发送日志（v1.5）
     users: [],
     stats: { total: 0, active: 0, banned: 0, admins: 0 },
     groups: [],
@@ -22,6 +23,10 @@
     invites: { list: [], form: { max_uses: 10, valid_days: 7 }, creating: false, error: '' },
     // 操作日志（v1.4）
     logs: { list: [], action: '', loading: false },
+    // 邮件（v1.5）：chat-server 测试状态 / 测试发信 / 发送日志
+    chatserver: { testing: false, result: '' },
+    mailTest: { sending: false, to: '', message: '' },
+    mailLogs: { list: [], loading: false },
     settings: { site_name: 'IM Chat', site_logo: '', site_icon: '', rewrite_enabled: '1' },
     settingsForm: { site_name: '', site_logo: '', site_icon: '', rewrite_enabled: '1' },   // 表单暂存（含未保存的上传结果）
     settingsSaving: false,
@@ -538,6 +543,29 @@
     `;
   }
 
+  /** 文本输入行（功能配置）：data-fs-text 标识设置键（密码类用 text 型） */
+  function featureTextRow(key, label, desc, placeholder, type) {
+    return `
+      <div class="switch-row">
+        <div><div class="label">${esc(label)}</div><div class="desc">${desc}</div></div>
+        <div class="feature-num"><input type="${type || 'text'}" data-fs-text="${key}" placeholder="${esc(placeholder || '')}" value="${esc(state.settingsForm[key] ?? '')}" style="width:${type === 'password' ? '150px' : '220px'};"></div>
+      </div>
+    `;
+  }
+
+  /** 下拉选择行（功能配置）：data-fs-select 标识设置键 */
+  function featureSelectRow(key, label, desc, options) {
+    const cur = state.settingsForm[key] || options[0].value;
+    return `
+      <div class="switch-row">
+        <div><div class="label">${esc(label)}</div><div class="desc">${esc(desc)}</div></div>
+        <select class="audit-scope" data-fs-select="${key}">
+          ${options.map((o) => `<option value="${esc(o.value)}" ${cur === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+        </select>
+      </div>
+    `;
+  }
+
   function featuresPanelHTML() {
     const f = state.settingsForm;
     const recoverOn = f['recover.enabled'] === '1';
@@ -559,6 +587,8 @@
 
         <div class="section-title">账号模块</div>
         ${featureSwitchRow('account.allow_change_password', '允许用户自助修改密码', '关闭后个人设置中的改密入口隐藏，接口直接拒绝（默认开启）。改密成功后强制重新登录，所有旧会话失效。')}
+        ${featureSwitchRow('account.change_password_email_verify', '改密前邮箱验证', '开启后改密需先获取邮箱验证码（默认关闭；需邮件通道就绪）。')}
+        ${featureNumRow('account.change_password_valid_minutes', '改密验证码有效期', '改密邮箱验证码的有效分钟数（1-1440，默认 15）。', 1, 1440, '分钟')}
 
         <div class="section-title">消息模块</div>
         ${featureNumRow('msg.recall_window', '撤回时间窗口', '窗口内消息菜单显示「撤回」；撤回后双方显示占位提示（默认 120 秒，0-86400）。', 0, 86400, '秒')}
@@ -575,6 +605,14 @@
         </div>
         ${featureNumRow('register.invite_uses', '邀请码默认次数', '生成邀请码时预填的可使用次数（1-1000）。', 1, 1000, '次')}
         ${featureNumRow('register.invite_days', '邀请码默认有效期', '生成邀请码时预填的有效天数（1-365）。', 1, 365, '天')}
+        ${featureSelectRow('register.email_verify', '注册邮箱验证', 'off 关闭 / on 强制 / follow 跟随注册模式（开放注册强制、邀请码注册不强制，默认）——需邮件通道就绪。', [
+          { value: 'off', label: '关闭' }, { value: 'on', label: '开启' }, { value: 'follow', label: '跟随注册模式' }])}
+        ${featureSelectRow('register.verify_method', '验证方式', '验证码（默认）或邮件链接（链接需配置站点地址）。', [
+          { value: 'code', label: '验证码' }, { value: 'link', label: '邮件链接' }])}
+        ${featureNumRow('register.verify_valid_minutes', '注册验证码有效期', '注册邮箱验证码的有效分钟数（1-1440，默认 15）。', 1, 1440, '分钟')}
+        ${featureSelectRow('register.unverified_policy', '未验证账号状态', 'pending 未激活不能登录（默认）/ restrict 可登录但限制发消息。', [
+          { value: 'pending', label: '未激活（不能登录）' }, { value: 'restrict', label: '限制发消息' }])}
+        ${featureNumRow('verify.fail_lock', '验证码失败锁定', '同一验证码最大失败尝试次数，超限作废需重发（1-20，默认 5）。', 1, 20, '次')}
 
         <div class="section-title">上传模块</div>
         ${featureSwitchRow('upload.enabled', '允许上传图片与文件', '关闭后聊天输入区的附件按钮隐藏，上传接口直接拒绝（默认开启）。上传目录关闭脚本解析，下载/预览全部走鉴权接口。')}
@@ -591,12 +629,64 @@
           建议等邮箱系统接入后再正式启用邮件重置流程。开启有风险确认、操作日志、限流与强制重登保护。
         </span></div>
         ${featureSwitchRow('recover.enabled', '开启找回密码入口', '开启时需风险确认并记录日志；关闭时登录页隐藏入口、接口直接拒绝（默认关闭）。', true)}
+        ${featureSwitchRow('recover.email_reset', '邮件重置流程（转正）', '开启后使用「发送重置邮件 → 输入验证码」的正式流程（不再标 Beta），Beta 直接改密式入口关闭；需先配置邮件通道。')}
+        ${featureNumRow('recover.token_valid_minutes', '重置验证码有效期', '邮件重置验证码的有效分钟数（1-1440，默认 30），一次性使用。', 1, 1440, '分钟')}
         ${featureSwitchRow('recover.force_logout', '重置后强制重新登录', '重置成功后该账号所有旧会话立即失效（默认开启）。')}
         ${featureSwitchRow('recover.log_enabled', '记录重置日志', '记录谁在什么时候给哪个账号重置了密码（默认开启）。')}
         ${featureNumRow('recover.rate_limit', '尝试限流阈值', '同一 IP/账号 15 分钟内最大尝试次数，超出锁定（1-100，默认 5）。', 1, 100, '次')}
-        ${featureSwitchRow('recover.notify_user', '站内通知「密码被重置」', '重置后用户下次登录时收到站内提示（默认关闭）。')}
+        ${featureSwitchRow('recover.notify_user', '站内通知「密码被重置」', '重置后用户下次登录时收到站内提示（默认关闭）；邮件通知在「邮件模板」页配置。')}
+
+        <div class="section-title">邮件模块（v1.5）</div>
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:10px;">
+          手动部署默认只有 PHP（发信走 PHP 直发，原生 socket SMTP）；未配置 SMTP 时相关功能提示「邮件服务未配置」，不静默失败。
+          模板内容与启停在「邮件模板」页维护，发送日志在「发送日志」页查看。
+        </div>
+        ${featureSwitchRow('mail.global_enabled', '邮件功能总开关', '关闭后所有发信行为停止（默认开启；实际可用性还取决于通道配置）。')}
+        ${featureSelectRow('mail.channel', '发信通道', 'direct = PHP 原生 SMTP 直发；chatserver = Rust chat-server 代发（需先配置地址并测试连通）。', [
+          { value: 'direct', label: 'PHP 直发（原生 SMTP）' }, { value: 'chatserver', label: 'chat-server 代发' }])}
+        ${featureTextRow('mail.smtp.host', 'SMTP 主机', '如 smtp.example.com（留空 = 直发未配置，相关业务明确提示）。', 'smtp.example.com')}
+        ${featureNumRow('mail.smtp.port', 'SMTP 端口', '明文 25 / STARTTLS 587（默认）/ SSL 465。', 1, 65535, '')}
+        ${featureSelectRow('mail.smtp.encryption', '加密方式', 'tls = STARTTLS（默认）/ ssl = 隐式 TLS / none = 明文（仅本地调试）。', [
+          { value: 'tls', label: 'STARTTLS' }, { value: 'ssl', label: 'SSL(465)' }, { value: 'none', label: '明文' }])}
+        ${featureTextRow('mail.smtp.username', 'SMTP 用户名', '认证账号；留空 = 免认证（本地 MTA）。', 'user@example.com')}
+        ${featureTextRow('mail.smtp.password', 'SMTP 密码/授权码', '认证密码或 SMTP 授权码（保存后仅存库，界面不回显）。', '', 'password')}
+        ${featureTextRow('mail.smtp.from_email', '发件人邮箱', '多数服务商要求与认证账号一致。', 'noreply@example.com')}
+        ${featureTextRow('mail.smtp.from_name', '发件人名称', '留空 = 使用站点名称。', 'IM Chat')}
+        ${featureNumRow('mail.smtp.timeout', 'SMTP 超时', '连接与读超时秒数（3-60，默认 10）。', 3, 60, '秒')}
+        ${featureNumRow('mail.rate_limit', '同邮箱发信限流', '同一收件邮箱每小时最大发信数（1-1000，默认 10），超出记 skipped。', 1, 1000, '封/时')}
+        ${featureSwitchRow('mail.log_enabled', '发送日志', '记录每封邮件的通道/模板/收件人/结果/失败原因（默认开启）。')}
+        <div class="about-row">
+          <span>测试发信：向指定邮箱发送一封测试邮件（验证当前通道配置）</span>
+          <span style="display:flex;gap:6px;align-items:center;">
+            <input type="email" id="mail-test-to" placeholder="test@example.com" style="width:170px;height:36px;border:1px solid var(--md-outline-variant);border-radius:10px;padding:0 10px;font-size:13px;">
+            <button class="md-btn tonal small" id="mail-test-btn" ${state.mailTest.sending ? 'disabled' : ''}>${state.mailTest.sending ? '发送中…' : '发送测试'}</button>
+          </span>
+        </div>
+        <div class="inline-error" id="mail-test-result">${esc(state.mailTest.message)}</div>
+
+        <div class="section-title">chat-server 模块（v1.5，Rust 副服务）</div>
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:10px;">
+          手动部署默认没有 chat-server：不填地址即不启用，PHP 单机正常（WS 降级轮询、发信走 PHP 直发）。
+          想用请在内网自行运行 chat-server（见 chat-server/ 目录），然后填地址并测试连通；连通后才允许切换代发通道与 WS 后端。
+          不想用可直接删除 chat-server/ 文件夹，PHP 单机正常。
+        </div>
+        ${featureTextRow('chatserver.base_url', 'chat-server 地址', '内部接口地址（仅本机/内网），如 http://127.0.0.1:8082；留空 = 未部署。', 'http://127.0.0.1:8082')}
+        ${featureTextRow('chatserver.internal_key', '内部接口鉴权 key', '与 chat-server 环境变量 CHATSERVER_INTERNAL_KEY 一致；留空 = 不校验（仅限内网）。', '', 'password')}
+        <div class="about-row">
+          <span>${esc(state.chatserver.result || '保存后点击「测试连通」，连通才可启用 chat-server 通道与 WS 后端')}</span>
+          <button class="md-btn tonal small" id="chatserver-test-btn" ${state.chatserver.testing ? 'disabled' : ''}>${state.chatserver.testing ? '测试中…' : '测试连通'}</button>
+        </div>
+
+        <div class="section-title">离线消息邮件（v1.5，默认关闭）</div>
+        ${featureSwitchRow('mail.offline.enabled', '离线消息邮件提醒', '接收方不在线时聚合提醒（摘要脱敏，只报数量不透露内容）；默认关闭。')}
+        ${featureNumRow('mail.offline.window_minutes', '离线判定窗口', '接收方最近活跃在此窗口内则视为在线、不发提醒（1-1440 分钟，默认 10）。', 1, 1440, '分钟')}
+        ${featureNumRow('mail.offline.min_interval_minutes', '提醒最小间隔', '同一用户两次提醒的最小间隔（聚合发送，不每条一封；1-1440 分钟，默认 30）。', 1, 1440, '分钟')}
 
         <div class="section-title">实时推送模块</div>
+        ${featureSwitchRow('realtime.enabled', '长连接推送（WebSocket）', '在线即收、秒达；关闭后仅轮询。轮询始终保留作断线补偿（默认开启）。')}
+        ${featureSelectRow('realtime.ws_backend', 'WS 后端', 'builtin = PHP 内置推送服务（tools/ws_server.php）；chatserver = Rust chat-server（需配置地址且可连通，容器内默认此模式）。', [
+          { value: 'builtin', label: 'PHP 内置' }, { value: 'chatserver', label: 'chat-server' }])}
+        ${featureNumRow('realtime.poll_interval', '轮询间隔兜底', '页面轮询增量拉取的间隔秒数（1-60，默认 3；页面隐藏时自动暂停）。', 1, 60, '秒')}
         ${featureSwitchRow('realtime.enabled', '长连接推送（WebSocket）', '在线即收、秒达；关闭后仅轮询。轮询始终保留作断线补偿（默认开启）。')}
         ${featureNumRow('realtime.poll_interval', '轮询间隔兜底', '页面轮询增量拉取的间隔秒数（1-60，默认 3；页面隐藏时自动暂停）。', 1, 60, '秒')}
 
@@ -618,6 +708,12 @@
     if (wl) values['upload.ext_whitelist'] = wl.value.trim();
     const regSel = document.getElementById('reg-mode-select');
     if (regSel) values['register.mode'] = regSel.value;
+    document.querySelectorAll('[data-fs-text]').forEach((el) => {
+      values[el.dataset.fsText] = el.value.trim();
+    });
+    document.querySelectorAll('[data-fs-select]').forEach((el) => {
+      values[el.dataset.fsSelect] = el.value;
+    });
     return values;
   }
 
@@ -725,13 +821,187 @@
     }
   }
 
+  /* ================= 邮件模板面板（v1.5）：内容 / 变量 / 启停 ================= */
+
+  const MAIL_TPLS = [
+    { key: 'register_verify', label: '注册验证', vars: '{{site_name}} {{username}} {{code}} {{minutes}} {{link}} {{raw_link_block}}' },
+    { key: 'password_change_verify', label: '改密验证', vars: '{{site_name}} {{username}} {{code}} {{minutes}}' },
+    { key: 'password_reset', label: '找回密码（邮件重置）', vars: '{{site_name}} {{login}} {{code}} {{minutes}} {{link}} {{raw_link_block}}' },
+    { key: 'password_reset_notify', label: '密码被重置通知', vars: '{{site_name}} {{username}} {{time}}' },
+    { key: 'register_welcome', label: '注册欢迎', vars: '{{site_name}} {{username}}' },
+    { key: 'offline_message', label: '离线消息提醒（默认停用）', vars: '{{site_name}} {{username}} {{count}} {{summary}}' },
+    { key: 'login_alert', label: '登录异常通知（默认停用，触发 P1 接入）', vars: '{{site_name}} {{username}} {{time}} {{ip}}' },
+  ];
+
+  function mailTplPanelHTML(compact) {
+    return `
+      <div class="mgmt-header">
+        <span class="title">邮件模板</span>
+        <div class="actions">
+          <button class="md-btn filled" id="mailtpl-save" ${state.settingsSaving ? 'disabled' : ''}>${state.settingsSaving ? '保存中…' : '保存模板'}</button>
+        </div>
+      </div>
+      <div class="mgmt-body ${compact ? 'compact' : ''}">
+        <div style="color:var(--md-on-surface-variant);font-size:13px;margin-bottom:14px;">
+          变量以 {{name}} 形式嵌入，保存时统一替换；{{raw_link_block}} 为受控 HTML（激活/重置链接），不转义。
+          站点名称与站点地址（功能配置 → 邮件模块）会自动注入。
+        </div>
+        ${MAIL_TPLS.map((t) => {
+          const enabled = state.settingsForm['mail.tpl.' + t.key + '_enabled'] === '1';
+          return `
+            <details class="mail-tpl-item" style="margin-bottom:10px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px 14px;">
+              <summary style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:14px;font-weight:500;">
+                <span class="switch ${enabled ? 'on' : ''}" data-tpl-enabled="${t.key}" style="flex:none;"></span>
+                ${esc(t.label)}
+                <small style="color:var(--md-on-surface-variant);font-weight:400;margin-left:auto;">${esc(t.vars)}</small>
+              </summary>
+              <div class="form-field" style="margin-top:10px;">
+                <label>主题</label>
+                <input data-tpl-subject="${t.key}" value="${esc(state.settingsForm['mail.tpl.' + t.key + '_subject'] || '')}" maxlength="200">
+              </div>
+              <div class="form-field">
+                <label>正文（HTML）</label>
+                <textarea data-tpl-body="${t.key}" rows="5" maxlength="5000" style="width:100%;border:1px solid var(--md-outline-variant);border-radius:10px;padding:8px;font-size:13px;background:var(--md-surface-container);color:var(--md-on-surface);">${esc(state.settingsForm['mail.tpl.' + t.key + '_body'] || '')}</textarea>
+              </div>
+            </details>
+          `;
+        }).join('')}
+        <div class="inline-error" id="mailtpl-error"></div>
+      </div>
+    `;
+  }
+
+  async function saveMailTemplates() {
+    if (state.settingsSaving) return;
+    const values = {};
+    document.querySelectorAll('[data-tpl-enabled]').forEach((sw) => {
+      values['mail.tpl.' + sw.dataset.tplEnabled + '_enabled'] = sw.classList.contains('on') ? '1' : '0';
+    });
+    document.querySelectorAll('[data-tpl-subject]').forEach((el) => {
+      values['mail.tpl.' + el.dataset.tplSubject + '_subject'] = el.value;
+    });
+    document.querySelectorAll('[data-tpl-body]').forEach((el) => {
+      values['mail.tpl.' + el.dataset.tplBody + '_body'] = el.value;
+    });
+    state.settingsSaving = true;
+    render();
+    try {
+      await api(R.adminSettings, { method: 'PUT', body: values });
+      toast('邮件模板已保存', 'success');
+      await loadSettings();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      state.settingsSaving = false;
+      render();
+    }
+  }
+
+  /* ================= 发送日志面板（v1.5） ================= */
+
+  function mailLogsPanelHTML(compact) {
+    const list = state.mailLogs.list;
+    return `
+      <div class="mgmt-header">
+        <span class="title">发送日志</span>
+        <div class="actions">
+          <button class="md-btn tonal small" id="maillogs-refresh">${state.mailLogs.loading ? '刷新中…' : '刷新'}</button>
+        </div>
+      </div>
+      <div class="mgmt-body ${compact ? 'compact' : ''}">
+        ${list.length === 0 ? `
+          <div style="padding:24px;text-align:center;color:var(--md-on-surface-variant);font-size:13px;">暂无发送记录（发送日志开关需在功能配置中开启）</div>
+        ` : `
+          <table class="mgmt-table">
+            <thead><tr><th>时间</th><th>通道</th><th>模板</th><th>收件人</th><th>主题</th><th>结果</th><th>失败原因</th></tr></thead>
+            <tbody>
+              ${list.map((r) => `
+                <tr>
+                  <td style="white-space:nowrap;">${esc(String(r.created_at).slice(0, 19))}</td>
+                  <td>${r.channel === 'chatserver' ? 'chat-server' : 'PHP 直发'}</td>
+                  <td>${esc(r.template)}</td>
+                  <td>${esc(r.to_email)}</td>
+                  <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.subject)}">${esc(r.subject)}</td>
+                  <td>${r.status === 'success' ? '<span class="chip user" style="color:#1e7b36;">成功</span>'
+                       : r.status === 'skipped' ? '<span class="chip" style="color:var(--md-on-surface-variant);">跳过</span>'
+                       : '<span class="chip admin" style="background:#fdeceb;color:#b3261e;">失败</span>'}</td>
+                  <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.error || '')}">${esc(r.error || '-')}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          <div style="text-align:center;padding:12px;">
+            <button class="md-btn tonal small" id="maillogs-more" ${state.mailLogs.loading ? 'disabled' : ''}>${state.mailLogs.loading ? '加载中…' : '加载更早记录'}</button>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  async function loadMailLogs(reset) {
+    if (state.mailLogs.loading) return;
+    state.mailLogs.loading = true;
+    if (reset) state.mailLogs.list = [];
+    render();
+    try {
+      const params = { limit: 50 };
+      if (!reset && state.mailLogs.list.length > 0) {
+        params.before_id = state.mailLogs.list[state.mailLogs.list.length - 1].id;
+      }
+      const data = await api('admin/mail/logs', { query: params });
+      state.mailLogs.list = reset ? (data.list || []) : state.mailLogs.list.concat(data.list || []);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      state.mailLogs.loading = false;
+      render();
+    }
+  }
+
+  async function testChatserver() {
+    if (state.chatserver.testing) return;
+    state.chatserver.testing = true;
+    state.chatserver.result = '';
+    render();
+    try {
+      await api('admin/chatserver/test', { method: 'POST', body: {} });
+      state.chatserver.result = '✓ chat-server 连接正常，可切换代发通道与 WS 后端';
+    } catch (e) {
+      state.chatserver.result = '✗ ' + e.message;
+    } finally {
+      state.chatserver.testing = false;
+      render();
+    }
+  }
+
+  async function sendTestMail() {
+    if (state.mailTest.sending) return;
+    const toEl = document.getElementById('mail-test-to');
+    const to = toEl ? toEl.value.trim() : '';
+    if (!to) { state.mailTest.message = '请先填写测试收件邮箱'; render(); return; }
+    state.mailTest.sending = true;
+    state.mailTest.message = '';
+    render();
+    try {
+      await api('admin/mail/test', { method: 'POST', body: { to } });
+      state.mailTest.message = '✓ 测试邮件已发送，请查收（含垃圾箱）';
+    } catch (e) {
+      state.mailTest.message = '✗ ' + e.message;
+    } finally {
+      state.mailTest.sending = false;
+      render();
+    }
+  }
+
   function adminMenuHTML() {
     const tabs = [
       { key: 'users', icon: 'contacts', label: '用户管理', desc: '创建、编辑、封禁与解封', enabled: true },
       { key: 'groups', icon: 'group', label: '群聊管理', desc: '查看全部群聊与解散', enabled: true },
       { key: 'system', icon: 'tune', label: '系统设置', desc: '站点名称、Logo、图标与伪静态', enabled: true },
       { key: 'messages', icon: 'shield', label: '消息审核', desc: '全站消息查看 / 删除违规 / 恢复', enabled: true },
-      { key: 'features', icon: 'tune', label: '功能配置', desc: '好友 / 账号 / 消息 / 上传 / 找回 / 实时（v1.4）', enabled: true },
+      { key: 'features', icon: 'tune', label: '功能配置', desc: '好友 / 账号 / 消息 / 上传 / 找回 / 邮件 / 实时', enabled: true },
+      { key: 'mailtpl', icon: 'mail', label: '邮件模板', desc: '内容 / 变量 / 启停（v1.5）', enabled: true },
+      { key: 'maillogs', icon: 'mail', label: '发送日志', desc: '通道 / 结果 / 失败原因（v1.5）', enabled: true },
       { key: 'invites', icon: 'person_add', label: '注册邀请码', desc: '生成邀请码（次数与有效期）', enabled: true },
       { key: 'logs', icon: 'database', label: '操作日志', desc: '配置变更与密码重置审计', enabled: true },
     ];
@@ -902,6 +1172,8 @@
     if (state.activeTab === 'messages') return auditPanelHTML(compact);
     if (state.activeTab === 'invites') return invitesPanelHTML(compact);
     if (state.activeTab === 'logs') return logsPanelHTML(compact);
+    if (state.activeTab === 'mailtpl') return mailTplPanelHTML(compact);
+    if (state.activeTab === 'maillogs') return mailLogsPanelHTML(compact);
     if (state.activeTab === 'features') return featuresPanelHTML();
     return usersPanelHTML(compact);
   }
@@ -1032,7 +1304,7 @@
   function renderMobile() {
     if (state.mobileView === 'panel') {
       // 移动端具体面板：全屏展示当前 tab 内容（返回按钮回到菜单）
-      const titles = { users: '用户管理', groups: '群聊管理', system: '系统设置', messages: '消息审核', features: '功能配置', invites: '注册邀请码', logs: '操作日志' };
+      const titles = { users: '用户管理', groups: '群聊管理', system: '系统设置', messages: '消息审核', features: '功能配置', invites: '注册邀请码', logs: '操作日志', mailtpl: '邮件模板', maillogs: '发送日志' };
       app.innerHTML = `
         <div class="mobile">
           <div class="top-bar">
@@ -1117,6 +1389,10 @@
           await loadLogs(true);
           return;
         }
+        if (state.activeTab === 'maillogs') {
+          await loadMailLogs(true);
+          return;
+        }
         render();
       };
     });
@@ -1131,6 +1407,9 @@
         }
         if (state.activeTab === 'logs') {
           await loadLogs(true);
+        }
+        if (state.activeTab === 'maillogs') {
+          await loadMailLogs(true);
         }
       };
     });
@@ -1158,6 +1437,27 @@
     if (logRefresh) logRefresh.onclick = () => loadLogs(true);
     const logMore = document.getElementById('log-more');
     if (logMore) logMore.onclick = () => loadLogs(false);
+
+    // ---- 邮件模块（v1.5） ----
+    const chatserverTest = document.getElementById('chatserver-test-btn');
+    if (chatserverTest) chatserverTest.onclick = testChatserver;
+    const mailTestBtn = document.getElementById('mail-test-btn');
+    if (mailTestBtn) mailTestBtn.onclick = sendTestMail;
+    const mailTestTo = document.getElementById('mail-test-to');
+    if (mailTestTo) mailTestTo.addEventListener('input', () => { state.mailTest.to = mailTestTo.value; });
+
+    // ---- 邮件模板面板（v1.5） ----
+    const mailtplSave = document.getElementById('mailtpl-save');
+    if (mailtplSave) mailtplSave.onclick = saveMailTemplates;
+    document.querySelectorAll('[data-tpl-enabled]').forEach((sw) => {
+      sw.onclick = (e) => { e.preventDefault(); e.stopPropagation(); sw.classList.toggle('on'); };
+    });
+
+    // ---- 发送日志面板（v1.5） ----
+    const maillogsRefresh = document.getElementById('maillogs-refresh');
+    if (maillogsRefresh) maillogsRefresh.onclick = () => loadMailLogs(true);
+    const maillogsMore = document.getElementById('maillogs-more');
+    if (maillogsMore) maillogsMore.onclick = () => loadMailLogs(false);
 
     // 打开创建用户对话框
     const addBtn = document.getElementById('add-user-btn');

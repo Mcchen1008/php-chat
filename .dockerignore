@@ -1,0 +1,14 @@
+# 构建上下文裁剪：运行时生成物与本地测试残留不入镜像
+.git
+.gitignore
+config.php
+install.lock
+uploads/branding
+uploads/data/*
+!uploads/data/.htaccess
+tools/smoke_test*.py
+docs/*.md
+*.log
+*.pid
+chat-server/target
+chat-server/cargo-home

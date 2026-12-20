@@ -13,6 +13,10 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Rust chat-server 构建产物
+chat-server/target/
+chat-server/**/*.rs.bk
 # 上传目录：内容不入库，但保留 uploads/data/.htaccess（Apache 防直出配置）
 uploads/*
 !uploads/data/

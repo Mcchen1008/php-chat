@@ -1,0 +1,69 @@
+# =============================================================
+# IM Chat Docker Compose（v1.5）：应用单容器 + MySQL
+# 首次启动：环境变量注入数据库 → entrypoint 自动初始化（建库表/管理员/lock），
+# 之后访问 http://localhost:8088 直接用管理员账号登录。
+# 已有数据卷不重复初始化。chat-server 默认随镜像内置（容器内 WS 经 Nginx
+# /ws/ 反代，不对外）；PHP 后台无需再填 chat-server 地址（本地直连）。
+# =============================================================
+services:
+  app:
+    image: mcchen1008/php-chat:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8088:80"          # 对外仅此一个入口（Nginx 统一入口）
+    environment:
+      # ---------- 数据库（自动注入，覆盖安装向导第 1 步） ----------
+      IMCHAT_DB_HOST: mysql
+      IMCHAT_DB_PORT: "3306"
+      IMCHAT_DB_NAME: php_chat
+      IMCHAT_DB_USER: phpchat
+      IMCHAT_DB_PASS: change-me-strong
+      IMCHAT_DB_PREFIX: ""           # 表前缀（可选，留空不启用）
+      # ---------- 初始管理员（仅首次初始化使用） ----------
+      IMCHAT_ADMIN_USERID: admin
+      IMCHAT_ADMIN_USERNAME: 管理员
+      IMCHAT_ADMIN_EMAIL: admin@example.com
+      IMCHAT_ADMIN_PASSWORD: admin123
+      IMCHAT_SITE_NAME: IM Chat
+      # ---------- chat-server（容器内直连 PHP 站点库，只读） ----------
+      CHATSERVER_DB_HOST: mysql
+      CHATSERVER_DB_PORT: "3306"
+      CHATSERVER_DB_NAME: php_chat
+      CHATSERVER_DB_USER: phpchat
+      CHATSERVER_DB_PASS: change-me-strong
+      CHATSERVER_DB_PREFIX: ""
+      CHATSERVER_INTERNAL_KEY: ""    # 内部接口 key（同容器内可留空）
+      CHATSERVER_SMTP_HOST: ""       # 代发通道 SMTP 参数（可选；也可用 PHP 直发通道）
+      CHATSERVER_SMTP_PORT: "587"
+      CHATSERVER_SMTP_ENCRYPTION: tls
+      CHATSERVER_SMTP_USERNAME: ""
+      CHATSERVER_SMTP_PASSWORD: ""
+      CHATSERVER_SMTP_FROM_EMAIL: ""
+    volumes:
+      - app_uploads:/var/www/html/uploads   # 上传内容持久化
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: php_chat
+      MYSQL_USER: phpchat
+      MYSQL_PASSWORD: change-me-strong
+      MYSQL_ROOT_PASSWORD: root-internal
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - dbdata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot-internal"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    # MySQL 不对外暴露端口（仅容器网络内）
+
+volumes:
+  dbdata:
+  app_uploads:

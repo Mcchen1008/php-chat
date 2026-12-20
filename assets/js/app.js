@@ -253,17 +253,24 @@
     api(R.realtimeToken)
       .then((data) => {
         if (wsState.closed) return;
-        connectWs(data.token, Number(data.port) || 8081);
+        // v1.5：WS 后端（builtin = PHP 内置服务直连端口；chatserver = Nginx /ws/ 反代
+        // 或后台配置的 chatserver.ws_url 对外地址），token 同时支持 URL 查询参数鉴权
+        if (data.backend === 'chatserver' && data.ws_url) {
+          connectWs(data.ws_url + '?token=' + encodeURIComponent(data.token));
+        } else {
+          connectWs('ws://' + location.hostname + ':' + (Number(data.port) || 8081) + '/', data.token);
+        }
       })
       .catch(() => scheduleReconnect());   // 换 token 失败退避重试
   }
 
-  function connectWs(token, port) {
+  function connectWs(url, firstAuthToken) {
     try {
-      const sock = new WebSocket('ws://' + location.hostname + ':' + port + '/');
+      const sock = new WebSocket(url);
       wsState.sock = sock;
       sock.onopen = () => {
-        sock.send(JSON.stringify({ type: 'auth', token }));
+        // builtin 服务走首帧鉴权；chat-server 已在握手前用查询参数校验（首帧可省）
+        if (firstAuthToken) sock.send(JSON.stringify({ type: 'auth', token: firstAuthToken }));
       };
       sock.onmessage = (e) => {
         try { handleWsEvent(JSON.parse(e.data)); } catch (err) { /* 非 JSON 忽略 */ }

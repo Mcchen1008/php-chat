@@ -939,9 +939,25 @@ try {
         Db::pdo()->prepare(
             'INSERT INTO realtime_tokens (token, user_id, expires_at) VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL 5 MINUTE))'
         )->execute([$token, (int)$me['id']]);
+
+        // v1.5：WS 后端（builtin PHP 内置 / chatserver Rust 副服务）。
+        // chatserver 后端：浏览器经 Nginx /ws/ 反代或直连 chat-server 的对外 WS 端口——
+        // 连接地址由 chatserver.ws_url 显式配置（空 = 同域 /ws 路径，即 Nginx 反代形态）。
+        $backend = SettingRepository::get('realtime.ws_backend');
+        if ($backend === 'chatserver') {
+            $wsUrl = SettingRepository::get('chatserver.ws_url');
+            if ($wsUrl === '') {
+                $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'wss' : 'ws';
+                $wsUrl = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/ws';
+            }
+        } else {
+            $wsUrl = '';
+        }
         Response::ok([
             'token' => $token,
             'port'  => (int)(Config::get('realtime.port', 8081) ?: 8081),
+            'backend' => $backend === 'chatserver' ? 'chatserver' : 'builtin',
+            'ws_url' => $wsUrl,
         ]);
     }
 

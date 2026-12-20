@@ -61,7 +61,7 @@ final class SettingRepository
         'mail.smtp.from_email', 'mail.smtp.from_name', 'mail.smtp.timeout',
         'mail.log_enabled', 'mail.rate_limit',
         'mail.offline.enabled', 'mail.offline.window_minutes', 'mail.offline.min_interval_minutes',
-        'chatserver.base_url', 'chatserver.internal_key',
+        'chatserver.base_url', 'chatserver.internal_key', 'chatserver.ws_url',
         'mail.tpl.register_verify_enabled', 'mail.tpl.register_verify_subject', 'mail.tpl.register_verify_body',
         'mail.tpl.password_change_verify_enabled', 'mail.tpl.password_change_verify_subject', 'mail.tpl.password_change_verify_body',
         'mail.tpl.password_reset_enabled', 'mail.tpl.password_reset_subject', 'mail.tpl.password_reset_body',
@@ -134,6 +134,7 @@ final class SettingRepository
         'mail.offline.min_interval_minutes' => '30',
         'chatserver.base_url' => '',           // chat-server 内部接口地址（如 http://127.0.0.1:8082）
         'chatserver.internal_key' => '',       // 内部接口鉴权 key（空 = 不校验）
+        'chatserver.ws_url' => '',             // 对外 WS 地址（空 = 同域 /ws 路径，即 Nginx 反代形态）
         'mail.tpl.register_verify_enabled' => '1',
         'mail.tpl.register_verify_subject' => '【{{site_name}}】注册验证码：{{code}}',
         'mail.tpl.register_verify_body' => '<p>你好 {{username}}，</p><p>你正在 {{site_name}} 注册账号，验证码为：</p><p style="font-size:22px;font-weight:bold;letter-spacing:4px;">{{code}}</p>{{raw_link_block}}<p>有效期 {{minutes}} 分钟，请勿泄露给他人。如非本人操作请忽略本邮件。</p>',
