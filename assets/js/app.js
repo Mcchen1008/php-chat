@@ -361,7 +361,7 @@
 
   function renderMainList() {
     const logo = boot.site_logo
-      ? `<img class="site-logo" src="${esc(boot.site_logo)}" alt="">` : '';
+      ? `<img class="site-logo" src="${esc(assetUrl(boot.site_logo))}" alt="">` : '';
     return `
       <div class="col-header"><div class="logo-title">${logo}<h2>${esc(boot.site || 'IM Chat')}</h2></div><span class="spacer"></span>
         <button class="icon-button tonal small-square" id="create-group-btn" title="发起群聊" style="width:40px;height:40px;">${icon('group_add', 22)}</button>

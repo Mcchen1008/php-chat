@@ -677,7 +677,7 @@
     app.innerHTML = `
       <div class="pc">
         <div class="nav-rail">
-          <img class="me" src="${esc(boot.site_logo || 'assets/img/avatar-default.svg')}" alt="site" onerror="this.src='assets/img/avatar-default.svg'">
+          <img class="me" src="${esc(boot.site_logo || '/assets/img/avatar-default.svg')}" alt="site" onerror="this.src='/assets/img/avatar-default.svg'">
           <button class="rail-item" id="rail-chat" title="聊天"><span class="indicator">${icon('chat')}</span></button>
           <button class="rail-item" id="rail-contacts" title="通讯录"><span class="indicator">${icon('contacts')}</span></button>
           <div class="spacer"></div>

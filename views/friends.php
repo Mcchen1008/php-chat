@@ -12,11 +12,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= htmlspecialchars($siteName) ?> · 通讯录</title>
-<link rel="icon" href="<?= htmlspecialchars($site['site_icon'] !== '' ? $site['site_icon'] : 'assets/img/favicon.svg') ?>">
+<link rel="icon" href="<?= htmlspecialchars($site['site_icon'] !== '' ? $site['site_icon'] : '/assets/img/favicon.svg') ?>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/css/app.css">
+<link rel="stylesheet" href="/assets/css/app.css">
 </head>
 <body>
 <div id="app"></div>
@@ -29,8 +29,8 @@
       'rewrite'   => $rewriteOn,
   ], JSON_UNESCAPED_UNICODE) ?>;
 </script>
-<script src="assets/js/core.js"></script>
-<script src="assets/js/widgets.js"></script>
-<script src="assets/js/friends.js"></script>
+<script src="/assets/js/core.js"></script>
+<script src="/assets/js/widgets.js"></script>
+<script src="/assets/js/friends.js"></script>
 </body>
 </html>

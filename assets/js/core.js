@@ -14,7 +14,9 @@
 //   关闭：页面 index.php?page=...；接口 api.php?route=...
 // 两种形式服务端始终同时可用，开关只决定前端生成哪一种链接。
 const REWRITE = !!(window.__BOOT__ && window.__BOOT__.rewrite);
-const API_BASE = REWRITE ? '/api/' : 'api.php';
+// 伪静态开：走 /api/{资源路径}；关：走站点根的 api.php?route=（两者均为绝对路径，
+// 保证 /chat/{id} 等深层路径下 API 请求不落到错误层级）
+const API_BASE = REWRITE ? '/api/' : '/api.php';
 
 const API_ROUTES = {
   // 认证
@@ -71,12 +73,12 @@ const API_ROUTES = {
 // 页面跳转入口（index.php 路由分发，见 index.php 头部注释）
 // 伪静态开启时生成 /xxx/xxx 路径样式；关闭时生成参数样式（两种始终可用）
 const PAGE_URL = {
-  app:     REWRITE ? '/chat' : 'index.php',
-  login:   REWRITE ? '/login' : 'index.php?page=login',
-  friends: REWRITE ? '/friends' : 'index.php?page=friends',
-  admin:   REWRITE ? '/admin' : 'index.php?page=admin',
+  app:     REWRITE ? '/chat' : '/index.php',
+  login:   REWRITE ? '/login' : '/index.php?page=login',
+  friends: REWRITE ? '/friends' : '/index.php?page=friends',
+  admin:   REWRITE ? '/admin' : '/index.php?page=admin',
   // id 可为好友用户ID（数字）或群ID（"group-N"），由 index.php 原样透传、app.js 解析
-  chat:    (id) => REWRITE ? '/chat/' + id : 'index.php?chat=' + encodeURIComponent(id),
+  chat:    (id) => REWRITE ? '/chat/' + id : '/index.php?chat=' + encodeURIComponent(id),
 };
 
 // ============ 2. 统一请求封装 ============
@@ -224,10 +226,20 @@ function esc(s) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * 资源地址规范化：深层伪静态路径（如 /chat/{id}）下，相对路径会解析到错误层级，
+ * 上传资源（uploads/...）统一转为站点根绝对路径；外部 URL（scheme://、//、/ 开头）原样返回。
+ */
+function assetUrl(u) {
+  if (!u || typeof u !== 'string') return u;
+  if (u.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(u)) return u;
+  return '/' + u;
+}
+
 /** 默认头像（第一阶段统一使用同一默认头像，avatar 字段已预留） */
-const DEFAULT_AVATAR = 'assets/img/avatar-default.svg';
+const DEFAULT_AVATAR = '/assets/img/avatar-default.svg';
 function avatarUrl(user) {
-  return (user && user.avatar) ? user.avatar : DEFAULT_AVATAR;
+  return (user && user.avatar) ? assetUrl(user.avatar) : DEFAULT_AVATAR;
 }
 
 /** 会话头像：群会话无自定义头像时渲染 Material 图标块（区别于好友的默认头像） */

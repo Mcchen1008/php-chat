@@ -92,12 +92,22 @@ try {
 $siteName = (string)$site['site_name'];
 $rewriteOn = ($site['rewrite_enabled'] ?? '1') === '1';
 
+// 深层伪静态路径（如 /chat/{id}）下相对资源路径会解析成 /chat/assets/... 导致白屏，
+// 上传的品牌资源（uploads/...）统一规范化为站点根绝对路径；外部 URL（含 scheme://）原样保留
+foreach (['site_logo', 'site_icon'] as $_k) {
+    $_v = (string)($site[$_k] ?? '');
+    if ($_v !== '' && $_v[0] !== '/' && !preg_match('#^[a-z][a-z0-9+.-]*:#i', $_v)) {
+        $site[$_k] = '/' . $_v;
+    }
+}
+unset($_k, $_v);
+
 /** 生成页面链接：按 rewrite_enabled 决定伪静态或参数形式（PHP 侧跳转用） */
 function page_url(string $page, string $chat = ''): string
 {
     global $rewriteOn;
     if (!$rewriteOn) {
-        return 'index.php?page=' . $page . ($chat !== '' ? '&chat=' . rawurlencode($chat) : '');
+        return '/index.php?page=' . $page . ($chat !== '' ? '&chat=' . rawurlencode($chat) : '');
     }
     switch ($page) {
         case 'login':   return '/login';
