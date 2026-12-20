@@ -11,7 +11,7 @@
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
@@ -45,19 +45,19 @@ async fn ws_handler(
     State(state): State<Arc<WsState>>,
     Query(q): Query<WsQuery>,
     upgrade: WebSocketUpgrade,
-) -> impl IntoResponse {
+) -> Response {
     let uid = match store::consume_token(&state.pool, &state.cfg, &q.token).await {
         Ok(Some(uid)) => uid,
         Ok(None) => {
             warn!("ws token invalid or expired");
-            return axum::http::StatusCode::UNAUTHORIZED;
+            return axum::http::StatusCode::UNAUTHORIZED.into_response();
         }
         Err(e) => {
             warn!(error = %e, "ws token check failed");
-            return axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    Ok::<axum::http::StatusCode, _>(upgrade.on_upgrade(move |socket| connection(socket, state, uid)))
+    upgrade.on_upgrade(move |socket| connection(socket, state, uid)).into_response()
 }
 
 /// 单连接：初始化游标 → 轮询推送循环（DB 异常不中断连接）

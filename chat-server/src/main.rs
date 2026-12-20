@@ -18,6 +18,7 @@ mod mail;
 mod store;
 mod ws;
 
+use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -49,10 +50,10 @@ fn check_internal_key(state: &AppState, headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-fn internal_auth_middleware(
+async fn internal_auth_middleware(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    req: axum::extract::Request,
+    req: Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     if !check_internal_key(&state, &headers) {
@@ -92,11 +93,11 @@ async fn main() {
     // ---------- 内部 HTTP API（健康检查 / 邮件代发 / 配置重载） ----------
     let app_state = Arc::new(AppState { pool: pool.clone(), cfg: cfg.clone(), started, ws_clients: ws_clients.clone() });
     let api_state = app_state.clone();
-    let api_router = Router::new()
+    let api_router: Router = Router::new()
         .route("/health", get(health))
         .route("/internal/mail/send", post(mail_send))
         .route("/internal/config/reload", post(config_reload))
-        .layer(axum::middleware::from_fn_with_state(api_state.clone(), internal_auth_middleware))
+        .layer(axum::middleware::from_fn_with_state(api_state, internal_auth_middleware))
         .with_state(app_state);
     let api_bind = cfg.api_bind.clone();
     tokio::spawn(async move {

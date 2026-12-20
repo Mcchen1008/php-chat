@@ -3,7 +3,7 @@
 //! 能力：明文 / STARTTLS / 隐式 SSL、AUTH LOGIN、UTF-8 编码头、multipart/alternative、
 //!       点填充（RFC 5321 4.5.2）、多行响应解析与完整错误回报。
 //! 幂等：message_id 内存去重，同一 key 重试不重发；失败自动解除幂等锁允许 PHP 重试。
-//! TLS：默认校验 WebPKI 根证书；内网自签可设 CHATSERVER_SMTP_TLS_SKIP_VERIFY=1。
+//! TLS：始终校验 WebPKI 根证书（安全默认）；明文模式仅限内网调试。
 //! SMTP 参数来源：环境变量 CHATSERVER_SMTP_*（Docker 注入 / 手动部署导出）。
 
 use base64::Engine;
@@ -270,8 +270,13 @@ impl Conn {
         self.stream
             .write_all(line.as_bytes())
             .await
-            .and_then(|_| self.stream.write_all(b"\r\n"))
-            .and_then(|_| self.stream.flush())
+            .map_err(|e| MailSendError(format!("SMTP 写入失败: {}", e)))?;
+        self.stream
+            .write_all(b"\r\n")
+            .await
+            .map_err(|e| MailSendError(format!("SMTP 写入失败: {}", e)))?;
+        self.stream
+            .flush()
             .await
             .map_err(|e| MailSendError(format!("SMTP 写入失败: {}", e)))
     }
@@ -287,20 +292,11 @@ impl Conn {
 async fn tls_upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::client::TlsStream<TcpStream>, MailSendError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let skip = std::env::var("CHATSERVER_SMTP_TLS_SKIP_VERIFY")
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false);
-    let cfg = if skip {
-        // 内网自签场景（显式开启才跳过校验）
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(std::sync::Arc::new(PermissiveVerifier))
-            .with_no_client_auth()
-    } else {
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth()
-    };
+    // 安全默认：始终校验 WebPKI 根证书；自签环境请把证书加入系统信任，
+    // 或设置 CHATSERVER_SMTP_ENCRYPTION=none（明文，仅内网调试）
+    let cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let connector = TlsConnector::from(std::sync::Arc::new(cfg));
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|_| MailSendError("SMTP 主机名不是合法 TLS 域名".into()))?;
@@ -308,47 +304,6 @@ async fn tls_upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::client:
         .connect(server_name, tcp)
         .await
         .map_err(|e| MailSendError(format!("TLS 握手失败: {}", e)))
-}
-
-/// 仅在 CHATSERVER_SMTP_TLS_SKIP_VERIFY=1 时启用的放行校验器（默认不用）
-#[derive(Debug)]
-struct PermissiveVerifier;
-impl rustls::client::danger::ServerCertVerifier for PermissiveVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ED25519,
-        ]
-    }
 }
 
 /* ================= 工具 ================= */
