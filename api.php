@@ -336,7 +336,60 @@ try {
             $messages = MessageRepository::recent($meId, $peerId, $limit);
             $latest   = $messages !== [] ? (int)end($messages)['id'] : 0;
         }
-        Response::ok(['messages' => $messages, 'latest_id' => $latest]);
+        // v1.4：since 增量同步（撤回/审核删除等状态变化）；sync_time 返回服务器时钟，
+        // 客户端下次请求原样带回，避免两端时钟不一致
+        $since = trim((string)($_GET['since'] ?? ''));
+        $updated = $since !== '' ? MessageRepository::updatedSince($meId, $peerId, $since) : [];
+        $syncTime = Db::pdo()->query('SELECT DATE_FORMAT(NOW(3), \'%Y-%m-%d %H:%i:%s.%f\')')->fetchColumn();
+        $syncTime = substr((string)$syncTime, 0, 23);
+        Response::ok(['messages' => $messages, 'latest_id' => $latest, 'updated' => $updated, 'sync_time' => $syncTime]);
+    }
+
+    // ==================== 消息撤回 / 删除（v1.4） ====================
+    // 撤回：仅发送者本人、时间窗口内（settings: msg.recall_window，默认 120 秒）；
+    // 撤回后双方显示「对方撤回了一条消息」占位，未读数/红点同步排除，管理员审核仍可见原文。
+    if ($route === 'messages/recall' && $method === 'POST') {
+        $me = Auth::requireUser();
+        $msgId = Validator::int($in, 'message_id', '消息ID');
+        $msg = MessageRepository::getById($msgId);
+        if ($msg === null) {
+            throw AppException::notFound('消息不存在');
+        }
+        if ((int)$msg['sender_id'] !== (int)$me['id']) {
+            throw AppException::forbidden('只能撤回自己发送的消息');
+        }
+        if ((int)$msg['is_recalled'] === 1) {
+            Response::ok(null, '消息已撤回');   // 幂等
+        }
+        $window = SettingRepository::int('msg.recall_window');
+        $age = time() - strtotime((string)$msg['created_at']);
+        if ($window === 0 && $age > 0) {
+            throw AppException::validation('已超过可撤回时间');
+        }
+        if ($age > $window) {
+            throw AppException::validation('已超过可撤回时间');
+        }
+        MessageRepository::recall($msgId);
+        Response::ok(null, '消息已撤回');
+    }
+
+    // 删除：超过撤回窗口后，菜单项变「删除」——只删自己侧，不影响对方
+    // （发送者/接收者各自标记，会话里对方仍可见）。后台 msg.allow_delete_overtime 可关闭。
+    if ($route === 'messages/delete' && $method === 'POST') {
+        $me = Auth::requireUser();
+        $msgId = Validator::int($in, 'message_id', '消息ID');
+        if (!SettingRepository::flag('msg.allow_delete_overtime')) {
+            throw AppException::forbidden('管理员已禁止删除消息');
+        }
+        $msg = MessageRepository::getById($msgId);
+        if ($msg === null) {
+            throw AppException::notFound('消息不存在');
+        }
+        $ok = MessageRepository::deleteOwnSide((int)$me['id'], $msgId);
+        if (!$ok) {
+            throw AppException::forbidden('只能删除自己参与会话中的消息');
+        }
+        Response::ok(null, '已删除（仅自己侧，对方不受影响）');
     }
 
     if ($route === 'messages' && $method === 'POST') {
@@ -791,13 +844,58 @@ try {
         }
         $afterId = q('after_id');
         if ($afterId !== null && $afterId >= 0) {
-            $messages = GroupMessageRepository::afterId($groupId, $afterId, $limit);
+            $messages = GroupMessageRepository::afterId($groupId, $meId, $afterId, $limit);
             $latest   = $messages !== [] ? (int)end($messages)['id'] : $afterId;
         } else {
-            $messages = GroupMessageRepository::recent($groupId, $limit);
+            $messages = GroupMessageRepository::recent($groupId, $meId, $limit);
             $latest   = $messages !== [] ? (int)end($messages)['id'] : 0;
         }
-        Response::ok(['messages' => $messages, 'latest_id' => $latest]);
+        // v1.4：since 增量同步（撤回/审核删除等状态变化）
+        $since = trim((string)($_GET['since'] ?? ''));
+        $updated = $since !== '' ? GroupMessageRepository::updatedSince($groupId, $since) : [];
+        $syncTime = substr((string)Db::pdo()->query('SELECT DATE_FORMAT(NOW(3), \'%Y-%m-%d %H:%i:%s.%f\')')->fetchColumn(), 0, 23);
+        Response::ok(['messages' => $messages, 'latest_id' => $latest, 'updated' => $updated, 'sync_time' => $syncTime]);
+    }
+
+    // ==================== 群消息撤回 / 删除（v1.4） ====================
+    if ($route === 'group_messages/recall' && $method === 'POST') {
+        $me = Auth::requireUser();
+        $msgId = Validator::int($in, 'message_id', '消息ID');
+        $msg = GroupMessageRepository::getById($msgId);
+        if ($msg === null) {
+            throw AppException::notFound('消息不存在');
+        }
+        if ((int)$msg['sender_id'] !== (int)$me['id']) {
+            throw AppException::forbidden('只能撤回自己发送的消息');
+        }
+        if ((int)$msg['is_recalled'] === 1) {
+            Response::ok(null, '消息已撤回');   // 幂等
+        }
+        $window = SettingRepository::int('msg.recall_window');
+        $age = time() - strtotime((string)$msg['created_at']);
+        if ($age > $window) {
+            throw AppException::validation('已超过可撤回时间');
+        }
+        GroupMessageRepository::recall($msgId);
+        Response::ok(null, '消息已撤回');
+    }
+
+    // 群消息删除：仅删自己侧（group_message_deletes 表按成员记录，不影响其他成员）
+    if ($route === 'group_messages/delete' && $method === 'POST') {
+        $me = Auth::requireUser();
+        $msgId = Validator::int($in, 'message_id', '消息ID');
+        if (!SettingRepository::flag('msg.allow_delete_overtime')) {
+            throw AppException::forbidden('管理员已禁止删除消息');
+        }
+        $msg = GroupMessageRepository::getById($msgId);
+        if ($msg === null) {
+            throw AppException::notFound('消息不存在');
+        }
+        if (!GroupRepository::isMember((int)$msg['group_id'], (int)$me['id'])) {
+            throw AppException::forbidden('你不在该群聊中');
+        }
+        GroupMessageRepository::deleteOwnSide((int)$me['id'], $msgId);
+        Response::ok(null, '已删除（仅自己侧，其他成员不受影响）');
     }
 
     if ($route === 'group_messages' && $method === 'POST') {

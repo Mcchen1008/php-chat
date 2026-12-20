@@ -116,9 +116,9 @@ final class GroupRepository
         $stmt = Db::pdo()->prepare(
             'SELECT g.id, g.name, g.avatar, g.owner_id,
                 me.is_pinned, me.is_muted, me.is_blocked,
-                (SELECT gm.content FROM group_messages gm WHERE gm.group_id = g.id AND gm.is_deleted = 0 ORDER BY gm.id DESC LIMIT 1) AS last_content,
+                (SELECT CASE WHEN gm.is_recalled = 1 THEN \'撤回了一条消息\' ELSE gm.content END FROM group_messages gm WHERE gm.group_id = g.id AND gm.is_deleted = 0 ORDER BY gm.id DESC LIMIT 1) AS last_content,
                 (SELECT gm.created_at FROM group_messages gm WHERE gm.group_id = g.id AND gm.is_deleted = 0 ORDER BY gm.id DESC LIMIT 1) AS last_time,
-                (SELECT COUNT(*) FROM group_messages gm WHERE gm.group_id = g.id AND gm.id > me.last_read_id AND gm.is_deleted = 0 AND gm.sender_id <> ?) AS unread,
+                (SELECT COUNT(*) FROM group_messages gm WHERE gm.group_id = g.id AND gm.id > me.last_read_id AND gm.is_deleted = 0 AND gm.is_recalled = 0 AND gm.sender_id <> ?) AS unread,
                 (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_id = g.id) AS member_count
              FROM group_members me
              JOIN `groups` g ON g.id = me.group_id
@@ -198,7 +198,8 @@ final class GroupRepository
             'SELECT COUNT(*) FROM group_messages gm
              JOIN group_members me ON me.group_id = gm.group_id AND me.user_id = ?
                   AND me.is_muted = 0 AND me.is_blocked = 0
-             WHERE gm.id > me.last_read_id AND gm.sender_id <> ? AND gm.is_deleted = 0'
+             WHERE gm.id > me.last_read_id AND gm.sender_id <> ? AND gm.is_deleted = 0
+               AND gm.is_recalled = 0'
         );
         $stmt->execute([$userId, $userId]);
         return (int)$stmt->fetchColumn();

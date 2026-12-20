@@ -32,6 +32,8 @@
     peer: null,              // 当前单聊好友会话对象
     groupInfo: null,         // 当前群聊详情 {group, members, role}
     convPanelOpen: false,    // 统一会话设置弹窗（好友/群通用，v1.3）
+    replyTo: null,           // 引用回复目标 {id, name, text}（v1.4 引用）
+    syncTime: '',            // 服务器时钟游标（v1.4 撤回/删除增量同步）
     createGroupOpen: false,  // 发起群聊对话框
     createGroupForm: { name: '', selected: [] },
     createGroupError: '',
@@ -107,6 +109,7 @@
     state.groupInfo = null;
     state.convPanelOpen = false;
     state.draft = '';
+    resetChatLocalState();
     try {
       // 群聊同时加载群详情（成员列表与我的角色，供设置面板与 @ 提及使用），失败不阻塞消息
       if (type === 'group') {
@@ -129,6 +132,7 @@
     state.messages = [];
     state.msgIds = new Set();
     state.lastId = 0;
+    state.syncTime = (data && data.sync_time) || '';   // 服务器时钟游标（撤回/删除增量同步）
     (data.messages || []).forEach(appendMessage);
     return data;
   }
@@ -139,6 +143,12 @@
       const data = await api(R.group(groupId));
       state.groupInfo = data;
     } catch (e) { /* 群详情加载失败静默，消息列表仍可用 */ }
+  }
+
+  /** 打开会话时清空引用与同步游标 */
+  function resetChatLocalState() {
+    state.replyTo = null;
+    state.syncTime = '';
   }
 
   /** 标记会话已读（单聊 is_read / 群聊 last_read_id；同时清除列表未读角标与全局红点） */
@@ -206,18 +216,34 @@
       await loadBadges();
       renderListArea();
       renderBadges();
-      // 2. 当前会话增量拉取新消息
+      // 2. 当前会话增量拉取新消息 + 状态变化（撤回/删除，v1.4）
       if (state.selectedId) {
         const query = { after_id: state.lastId, limit: 200 };
+        if (state.syncTime) query.since = state.syncTime;   // 撤回/审核删除增量同步
         const data = state.selectedType === 'group'
           ? await api(R.groupMessages, { query: Object.assign({ group_id: state.selectedId }, query) })
           : await api(R.messages, { query: Object.assign({ peer_id: state.selectedId }, query) });
-        let added = 0;
+        if (data.sync_time) state.syncTime = data.sync_time;
+        let added = 0, changed = 0;
         (data.messages || []).forEach((m) => { if (appendMessage(m)) added++; });
-        if (added) {
+        // v1.4：已加载消息的状态变化 → 占位/移除（客户端按 id 合并，重复下发无副作用）
+        (data.updated || []).forEach((u) => {
+          const idx = state.messages.findIndex((x) => Number(x.id) === Number(u.id));
+          if (idx === -1) return;
+          const m = state.messages[idx];
+          if (Number(u.is_recalled) === 1 && Number(m.is_recalled) !== 1) {
+            m.is_recalled = 1;
+            m.recalled_at = u.recalled_at || null;
+            changed++;
+          } else if (Number(u.is_deleted) === 1) {
+            state.messages.splice(idx, 1);
+            state.msgIds.delete(Number(u.id));
+            changed++;
+          }
+        });
+        if (added || changed) {
           renderMessagesArea();
-          markRead();
-          scrollToBottom(nearBottom());   // 用户没在底部时不强制拉走视线
+          if (added) { markRead(); scrollToBottom(nearBottom()); }
         }
       }
     } catch (e) {
@@ -229,7 +255,7 @@
     }
   }
 
-  /** 发送消息：成功后立即追加返回的消息（不依赖刷新） */
+  /** 发送消息：成功后立即追加返回的消息（不依赖刷新）；引用回复在正文前拼接引用块（v1.4） */
   async function sendMessage() {
     const el = document.getElementById('msg-input');
     if (!el || !state.selectedId) return;
@@ -239,7 +265,14 @@
     const sendBtn = document.getElementById('send-btn');
     if (sendBtn) sendBtn.disabled = true;
     try {
-      const body = { content: text, client_msg_id: genClientId() };
+      // 引用块：[[quote:{id}|{发送者}|{摘要}]] 换行 正文（服务端原样存储，渲染时解析）
+      let content = text;
+      if (state.replyTo) {
+        const q = state.replyTo;
+        const preview = String(q.text || '').replace(/\s+/g, ' ').slice(0, 80);
+        content = `[[quote:${q.id}|${q.name}|${preview}]]\n` + text;
+      }
+      const body = { content, client_msg_id: genClientId() };
       const url = state.selectedType === 'group'
         ? (body.group_id = state.selectedId, R.groupMessages)
         : (body.peer_id = state.selectedId, R.messages);
@@ -253,6 +286,8 @@
       }
       el.value = '';
       state.draft = '';
+      state.replyTo = null;   // 引用发送后清空
+      renderReplyBar();
       autoGrow(el);
     } catch (e) {
       toast(e.message, 'error');
@@ -261,6 +296,201 @@
       if (sendBtn) sendBtn.disabled = false;
       if (el) el.focus();
     }
+  }
+
+  /* ================= 消息撤回 / 删除 / 引用（v1.4） ================= */
+
+  /** 撤回窗口（秒，来自后台配置 msg.recall_window，默认 120） */
+  function recallWindowSec() {
+    const w = Number((state.settings || {})['msg.recall_window']);
+    return Number.isFinite(w) ? Math.max(0, w) : 120;
+  }
+
+  /** 超时后是否允许「删除」（后台配置 msg.allow_delete_overtime，默认允许） */
+  function allowDeleteOvertime() {
+    const v = Number((state.settings || {})['msg.allow_delete_overtime']);
+    return Number.isFinite(v) ? v === 1 : true;
+  }
+
+  /** 消息已过撤回窗口？ */
+  function msgPastWindow(m) {
+    const t = new Date(String(m.created_at).replace(' ', 'T')).getTime();
+    if (isNaN(t)) return true;
+    return (Date.now() - t) / 1000 > recallWindowSec();
+  }
+
+  /** 撤回自己的消息（窗口内） */
+  async function recallMessage(m) {
+    const url = state.selectedType === 'group' ? R.groupMsgRecall : R.msgRecall;
+    try {
+      await api(url, { method: 'POST', body: { message_id: m.id } });
+      m.is_recalled = 1;
+      renderMessagesArea();
+      toast('已撤回', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  /** 删除自己的消息（超时后）：只删自己侧，对方不受影响 */
+  async function deleteMessageOwnSide(m) {
+    if (!confirm('删除这条消息？仅从你的会话中移除，对方仍可见。')) return;
+    const url = state.selectedType === 'group' ? R.groupMsgDelete : R.msgDelete;
+    try {
+      await api(url, { method: 'POST', body: { message_id: m.id } });
+      state.messages = state.messages.filter((x) => Number(x.id) !== Number(m.id));
+      state.msgIds.delete(Number(m.id));
+      renderMessagesArea();
+      toast('已删除（仅自己侧）', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  /** 引用回复（v1.4）：设置引用目标并渲染输入区上方的引用条 */
+  function startReply(m) {
+    const mine = Number(m.sender_id) === Number(state.me.id);
+    const name = mine ? (state.me.username || '我') : (m.sender_name || '对方');
+    let text = String(m.content || '');
+    text = text.replace(/^\[\[quote:\d+\|[^\]|]*\|[\s\S]*?\]\]\n?/, '');   // 引用消息时不再嵌套引用块
+    state.replyTo = { id: m.id, name, text };
+    renderReplyBar();
+    const input = document.getElementById('msg-input');
+    if (input) input.focus();
+  }
+
+  function cancelReply() {
+    state.replyTo = null;
+    renderReplyBar();
+  }
+
+  /** 仅更新输入区上方的引用条（不整页重绘，保持输入焦点与草稿） */
+  function renderReplyBar() {
+    const area = document.querySelector('.input-area');
+    if (!area) return;
+    let bar = area.querySelector('.reply-bar');
+    if (!state.replyTo) {
+      if (bar) bar.remove();
+      return;
+    }
+    const preview = String(state.replyTo.text || '').replace(/\s+/g, ' ').slice(0, 60);
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'reply-bar';
+      area.insertBefore(bar, area.querySelector('.input-field'));
+    }
+    bar.innerHTML = `
+      ${icon('reply', 14)}
+      <span class="reply-text">引用 ${esc(state.replyTo.name)}：${esc(preview)}</span>
+      <button type="button" id="reply-cancel" title="取消引用">${icon('close', 16)}</button>
+    `;
+    const btn = document.getElementById('reply-cancel');
+    if (btn) btn.onclick = cancelReply;
+  }
+
+  /* ================= 消息操作菜单（长按 / 右键，v1.4） =================
+   * 规则：2 分钟内显示「撤回」（仅自己的消息）；超时菜单项变「删除」（只删自己侧，
+   * 不影响对方）；引用对所有可见消息开放。手机端长按弹菜单，PC 端右键弹菜单。 */
+
+  const msgMenu = { el: null, touchSuppressed: 0 };
+
+  function hideMsgMenu() {
+    if (msgMenu.el) {
+      msgMenu.el.remove();
+      msgMenu.el = null;
+    }
+  }
+
+  /** 构建菜单项：引用（全部）+ 撤回（自己的、窗口内）/ 删除（自己的、超时且允许） */
+  function msgMenuItems(m) {
+    if (Number(m.is_recalled) === 1) return [];
+    const mine = Number(m.sender_id) === Number(state.me.id);
+    const items = [{ key: 'quote', label: '引用', icon: 'reply' }];
+    if (mine && !msgPastWindow(m)) {
+      items.push({ key: 'recall', label: '撤回', icon: 'undo' });
+    } else if (mine && allowDeleteOvertime()) {
+      items.push({ key: 'delete', label: '删除', icon: 'delete', danger: true });
+    }
+    return items;
+  }
+
+  function showMsgMenu(m, x, y, viaTouch) {
+    hideMsgMenu();
+    const items = msgMenuItems(m);
+    if (items.length === 0) return;
+    if (viaTouch) msgMenu.touchSuppressed = Date.now() + 900;   // 长按后移动端可能再触发 contextmenu
+    const el = document.createElement('div');
+    el.className = 'msg-menu';
+    el.innerHTML = items.map((i) =>
+      `<button class="menu-item ${i.danger ? 'danger' : ''}" data-mm="${i.key}">${icon(i.icon, 16)} ${i.label}</button>`
+    ).join('');
+    document.body.appendChild(el);
+    const r = el.getBoundingClientRect();
+    el.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+    el.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+    msgMenu.el = el;
+    el.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-mm]');
+      if (!b) return;
+      const act = b.dataset.mm;
+      hideMsgMenu();
+      if (act === 'quote') startReply(m);
+      else if (act === 'recall') recallMessage(m);
+      else if (act === 'delete') deleteMessageOwnSide(m);
+    });
+    // 关闭交给 bindMsgMenuDelegates 里常驻的 document 级监听
+    // （气泡上的 contextmenu 由 app 处理器负责「换目标重开」，此处不重复处理）
+  }
+
+  /** 消息区事件委托：PC 右键 / 移动端长按（绑定一次，消息区重绘无需重绑） */
+  function bindMsgMenuDelegates(root) {
+    if (!root || root._msgMenuBound) return;
+    root._msgMenuBound = true;
+
+    // PC：右键菜单（app 级委托：菜单打开/换目标重开）
+    root.addEventListener('contextmenu', (e) => {
+      const bubble = e.target.closest('.bubble[data-msg-id]');
+      if (!bubble) return;
+      e.preventDefault();
+      const m = state.messages.find((x) => Number(x.id) === Number(bubble.dataset.msgId));
+      if (m) showMsgMenu(m, e.clientX, e.clientY, false);
+    });
+
+    // 文档级常驻监听：点击 / 右键菜单外部时关闭菜单
+    // 注意顺序：app 处理器在冒泡阶段先于 document 运行（先隐藏旧菜单再开新菜单），
+    // 因此「右键另一条气泡」时这里直接放行，由 app 处理器完成重开
+    document.addEventListener('click', (e) => {
+      if (!msgMenu.el) return;
+      if (msgMenu.el.contains(e.target)) return;   // 菜单内点击由菜单自身处理
+      hideMsgMenu();
+    });
+    document.addEventListener('contextmenu', (e) => {
+      if (!msgMenu.el) return;
+      if (msgMenu.el.contains(e.target)) return;   // 菜单内右键不关闭
+      if (e.target.closest && e.target.closest('.bubble[data-msg-id]')) return;
+      hideMsgMenu();
+    });
+
+    // 移动端：长按 550ms 弹菜单（移动即取消，避免误触）
+    let pressTimer = null, pressPos = null;
+    root.addEventListener('touchstart', (e) => {
+      const bubble = e.target.closest('.bubble[data-msg-id]');
+      if (!bubble) return;
+      const t = e.touches[0];
+      pressPos = { x: t.clientX, y: t.clientY };
+      const msgId = bubble.dataset.msgId;
+      pressTimer = setTimeout(() => {
+        const m = state.messages.find((x) => Number(x.id) === Number(msgId));
+        if (m) {
+          showMsgMenu(m, pressPos.x, pressPos.y, true);
+          if (navigator.vibrate) { try { navigator.vibrate(30); } catch (err) { /* 忽略 */ } }
+        }
+      }, 550);
+    }, { passive: true });
+    const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    root.addEventListener('touchmove', cancelPress, { passive: true });
+    root.addEventListener('touchend', cancelPress, { passive: true });
+    root.addEventListener('touchcancel', cancelPress, { passive: true });
   }
 
   /** 本地更新会话预览（发送后立即反馈，无需整列表刷新） */
@@ -302,9 +532,15 @@
     return m.sender_avatar ? m.sender_avatar : DEFAULT_AVATAR;
   }
 
-  /** @ 提及高亮：群聊消息中把 @成员名 渲染成主题色（内容先整体转义，再按转义后的用户名匹配） */
+  /** @ 提及高亮 + 引用块解析（v1.4）：内容先整体转义，再渲染结构与高亮 */
   function renderContent(m) {
-    const text = esc(m.content);
+    let text = esc(m.content);
+    // 引用块：消息开头 [[quote:{id}|{发送者}|{摘要}]] → 样式化引用条 + 正文
+    const qm = text.match(/^\[\[quote:(\d+)\|([^\]|]*)\|([\s\S]*?)\]\]\n?/);
+    if (qm) {
+      text = text.slice(qm[0].length);
+      text = `<span class="quote-block"><span class="quote-head">${icon('reply', 12)} 引用 ${qm[2]}</span><span class="quote-text">${qm[3]}</span></span>` + text;
+    }
     if (state.selectedType !== 'group') return text;
     const members = (state.groupInfo && state.groupInfo.members) || [];
     let html = text;
@@ -320,6 +556,14 @@
     return html;
   }
 
+  /** 撤回占位文案（v1.4）：自己 = 「你撤回了一条消息」；他人 = 「xx 撤回了一条消息」 */
+  function recallPlaceholder(m) {
+    const mine = Number(m.sender_id) === Number(state.me.id);
+    return mine
+      ? '你撤回了一条消息'
+      : (state.selectedType === 'group' ? (m.sender_name || '对方') + ' 撤回了一条消息' : '对方撤回了一条消息');
+  }
+
   /**
    * 单条消息行：头像在气泡两侧，微信风格（v1.3 修正方向）。
    *   自己的消息：气泡在左、头像在右（flex-end + order:2）。
@@ -332,7 +576,10 @@
     const avatar = `<img class="bubble-avatar" src="${esc(msgAvatarUrl(m))}" alt="" title="查看明信片" data-postcard-user="${m.sender_id}" onerror="this.src='${DEFAULT_AVATAR}'">`;
     const nameHtml = isGroup && !mine
       ? `<div class="bubble-name">${esc(m.sender_name || '')}</div>` : '';
-    const bubble = `<div class="bubble" title="${esc(fmtFullTime(m.created_at))}">${renderContent(m)}</div>`;
+    // v1.4：已撤回 → 占位提示（不可交互）；未撤回 → 正常气泡（长按/右键出菜单）
+    const bubble = Number(m.is_recalled) === 1
+      ? `<div class="bubble recalled-bubble" title="${esc(fmtFullTime(m.created_at))}">${esc(recallPlaceholder(m))}</div>`
+      : `<div class="bubble" title="${esc(fmtFullTime(m.created_at))}" data-msg-id="${m.id}" data-msg-mine="${mine ? 1 : 0}" data-msg-time="${esc(fmtFullTime(m.created_at))}">${renderContent(m)}</div>`;
     return mine
       ? `<div class="bubble-row me">${bubble}${avatar}</div>`
       : `<div class="bubble-row other">${avatar}<div class="bubble-stack">${nameHtml}${bubble}</div></div>`;
@@ -1401,6 +1648,8 @@
 
     // 气泡头像 / 群成员行 → 查看明信片（事件委托，消息区会被轮询重绘）
     bindPostcardDelegates(app);
+    // 消息长按/右键菜单（引用 + 撤回/删除，v1.4，事件委托绑定一次）
+    bindMsgMenuDelegates(app);
 
     bindDialogEvents();
   }
@@ -1691,6 +1940,7 @@
     state.groupInfo = null;
     state.convPanelOpen = false;
     state.draft = '';
+    resetChatLocalState();
     try {
       if (type === 'group') loadGroupDetail(state.selectedId);
       await loadMessages();
@@ -1758,12 +2008,14 @@
       });
     }
     bindPostcardDelegates(app);
+    bindMsgMenuDelegates(app);
     bindDialogEvents();
   }
 
   function render() {
     if (state.isMobile) renderMobile();
     else renderPC();
+    renderReplyBar();   // 引用条跨重绘恢复（v1.4）
   }
 
   /* ================= 启动 ================= */

@@ -1132,3 +1132,9 @@ body.auth-body #app { height: auto; min-height: 100vh; overflow: visible; }
   margin: 8px 16px; padding: 10px 14px; border-radius: 12px; font-size: 13px;
   background: #fdeceb; color: #b3261e; display: flex; align-items: center; gap: 8px;
 }
+
+/* ---- 已撤回消息占位（v1.4） ---- */
+.recalled-bubble {
+  font-style: italic; color: var(--md-on-surface-variant);
+  background: var(--md-surface-container); font-size: 12px;
+}

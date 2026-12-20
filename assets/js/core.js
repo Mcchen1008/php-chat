@@ -38,6 +38,8 @@ const API_ROUTES = {
   conversations: 'conversations',
   messages:      'messages',
   messagesRead:  'messages/read',
+  msgRecall:     'messages/recall',          // POST：撤回消息（窗口内，v1.4）
+  msgDelete:     'messages/delete',          // POST：删除消息（超时，仅自己侧，v1.4）
   // 群聊（v1.2）
   groups:           'groups',
   group:            (id) => `groups/${id}`,
@@ -46,6 +48,8 @@ const API_ROUTES = {
   groupLeave:       (id) => `groups/${id}/leave`,
   groupMessages:    'group_messages',
   groupMessagesRead:'group_messages/read',
+  groupMsgRecall:   'group_messages/recall',   // POST：撤回群消息（窗口内，v1.4）
+  groupMsgDelete:   'group_messages/delete',   // POST：删除群消息（超时，仅自己侧，v1.4）
   // 系统设置（公开品牌信息）
   settingsPublic: 'settings/public',
   // 品牌/群头像上传（multipart，需管理员或群主身份由后端校验）
@@ -211,6 +215,9 @@ const ICONS = {
   /* v1.3 新增图标 */
   pin: '<path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/>',
   notifications_off: '<path d="M20 18.69L7.84 6.46 9.19 5.11l1.05 1.05c.07-.7.28-1.37.57-1.98C10.69 3.4 11.51 3 12.44 3c1.42 0 2.56 1.14 2.56 2.56v.68c2.87.68 4.5 3.26 4.5 6.26v3.91l1 1v.01-.01l.5.5L20 18.69zm-10.5 3.31c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5h-5zM12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/>',
+  /* v1.4 新增图标 */
+  reply: '<path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/>',
+  undo: '<path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/>',
 };
 /** 生成内联 SVG 图标 */
 function icon(name, size) {
