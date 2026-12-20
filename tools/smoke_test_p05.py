@@ -286,7 +286,8 @@ def main():
 
     # ---------- 找回密码邮件重置（转正） ----------
     print('')
-    admin.api('admin/settings', 'PUT', {'recover.enabled': '1', 'recover.email_reset': '1', 'confirm': '1'})
+    # 限流阈值调高避免跨运行累计触发锁定（限流锁定本身由 P0 测试覆盖）
+    admin.api('admin/settings', 'PUT', {'recover.enabled': '1', 'recover.email_reset': '1', 'recover.rate_limit': '100', 'confirm': '1'})
     st, body = ca.api('recover/status')
     out(st == 200 and body['data']['email_reset'] is True and body['data']['beta'] is False,
         'P05-4 状态：email_reset=true 且不标 Beta')
