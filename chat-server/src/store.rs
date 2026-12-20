@@ -16,12 +16,11 @@ pub type Pool = mysql_async::Pool;
 
 pub fn new_pool(cfg: &Config) -> Pool {
     let opts = mysql_async::OptsBuilder::default()
-        .ip_or_hostname(Some(cfg.db_host.clone()))
+        .ip_or_hostname(cfg.db_host.clone())
         .tcp_port(cfg.db_port)
-        .user(Some(cfg.db_user.clone()))
-        .pass(Some(cfg.db_pass.clone()))
-        .db_name(Some(cfg.db_name.clone()))
-        .tcp_keepalive(Some(std::time::Duration::from_secs(30)));
+        .user(cfg.db_user.clone())
+        .pass(cfg.db_pass.clone())
+        .db_name(cfg.db_name.clone());
     mysql_async::Pool::new(opts)
 }
 
@@ -44,7 +43,7 @@ fn row_to_json(mut row: Row) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for name in &names {
         let value = row
-            .take::<mysql_async::Value>(name.as_str())
+            .take::<mysql_async::Value, _>(name.as_str())
             .map(|v| value_to_json(&v))
             .unwrap_or(serde_json::Value::Null);
         map.insert(name.clone(), value);

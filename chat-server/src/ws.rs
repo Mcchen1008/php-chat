@@ -26,7 +26,7 @@ use crate::store;
 pub struct WsState {
     pub pool: store::Pool,
     pub cfg: Config,
-    pub clients: AtomicUsize,
+    pub clients: Arc<AtomicUsize>,
 }
 
 pub fn router(state: Arc<WsState>) -> Router {
