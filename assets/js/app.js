@@ -59,6 +59,13 @@
   async function loadMe() {
     const data = await api(R.me);
     state.me = data.user;
+    // v1.4：密码被重置的站内通知（后台 recover.notify_user 开启且未读时下发）
+    if (data.reset_notice) {
+      setTimeout(() => {
+        toast('提示：你的密码曾在 ' + String(data.reset_notice.at || '').slice(0, 19) + ' 被通过找回流程重置，如非本人操作请联系管理员', 'error');
+        api(R.resetNoticeAck, { method: 'POST' }).catch(() => {});
+      }, 800);
+    }
   }
 
   async function loadConversations() {

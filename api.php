@@ -232,6 +232,70 @@ try {
         Response::ok(null);
     }
 
+    // ==================== 找回密码（v1.4，Beta，默认关闭） ====================
+    // 状态探测（公开）：登录页据此显示/隐藏找回入口。
+    // 注意：本流程为 Beta 简化版——开启后输入用户名/邮箱即可直接设置新密码（无邮箱验证），
+    // 不建议开启，等邮箱系统接入后替换为「邮件重置 token + 过期 + 一次性」标准流程。
+    if ($route === 'recover/status' && $method === 'GET') {
+        Response::ok([
+            'enabled' => SettingRepository::flag('recover.enabled'),
+            'beta'    => true,
+        ]);
+    }
+
+    // 直接改密式找回（限流 + 日志 + 强制重登 + 可选站内通知）。
+    // 关闭时接口直接拒绝（403），前端入口同时隐藏。
+    if ($route === 'recover/password' && $method === 'POST') {
+        if (!SettingRepository::flag('recover.enabled')) {
+            throw AppException::forbidden('找回密码功能未开启，请联系管理员');
+        }
+        $login = Validator::str($in, 'login', 1, 120, '用户ID或邮箱');
+        $new   = Validator::password($in, 'new_password', '新密码');
+        $ip    = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+
+        // 限流：同一 IP 或同一账号 15 分钟内尝试次数达到阈值即锁定（阈值后台可配）
+        $threshold = max(1, SettingRepository::int('recover.rate_limit'));
+        $stmt = Db::pdo()->prepare(
+            'SELECT COUNT(*) FROM recover_attempts
+             WHERE (ip = ? OR login = ?) AND created_at > NOW() - INTERVAL 15 MINUTE'
+        );
+        $stmt->execute([$ip, $login]);
+        if ((int)$stmt->fetchColumn() >= $threshold) {
+            OpLog::write('recover.attempt', mb_substr($login, 0, 120), "尝试过于频繁被拒绝（15 分钟窗口内已达 {$threshold} 次）", null, '');
+            throw AppException::forbidden('尝试次数过于频繁，请 15 分钟后再试');
+        }
+
+        // 记录尝试（无论成败，供限流与审计）
+        Db::pdo()->prepare('INSERT INTO recover_attempts (ip, login) VALUES (?, ?)')
+            ->execute([substr($ip, 0, 45), mb_substr($login, 0, 120)]);
+
+        // 查账号：userid 或邮箱任一匹配
+        $user = UserRepository::findByLogin($login);
+        if ($user === null) {
+            throw AppException::validation('账号不存在');
+        }
+        if ((int)$user['is_banned'] === 1) {
+            throw AppException::banned();
+        }
+
+        // 直接改密 + 强制重登（pwd_version +1 全端旧会话失效）
+        $forceLogout = SettingRepository::flag('recover.force_logout');
+        UserRepository::updatePassword((int)$user['id'], password_hash($new, PASSWORD_DEFAULT), date('Y-m-d H:i:s'));
+
+        // 操作日志：谁在什么时候给哪个账号重置了密码（recover.log_enabled 控制）
+        if (SettingRepository::flag('recover.log_enabled')) {
+            OpLog::write(
+                'recover.reset',
+                (string)$user['userid'],
+                "通过找回流程重置密码（账号 {$user['userid']} / IP {$ip}）"
+                . ($forceLogout ? '；已强制该账号重新登录' : ''),
+                null,
+                ''
+            );
+        }
+        Response::ok(null, '密码已重置，请使用新密码登录');
+    }
+
     // ==================== 用户搜索（邀请好友） ====================
     if ($route === 'users/search' && $method === 'GET') {
         $me = Auth::requireUser();

@@ -10,20 +10,30 @@
   const state = {
     loading: false,
     error: '',
-    view: 'login',        // login 登录 | register 注册
+    view: 'login',        // login 登录 | register 注册 | recover 找回密码
     regMode: 'off',       // off | invite | open（由 auth/register/mode 探测）
     regLoading: false,
     regError: '',
+    recoverEnabled: false,  // 找回密码开关（recover/status 探测；Beta 默认关闭）
+    recLoading: false,
+    recError: '',
+    recDone: false,         // 找回成功提示
   };
   const app = document.getElementById('app');
 
-  /** 启动：探测注册模式（决定是否显示注册入口） */
+  /** 启动：探测注册模式与找回密码开关（决定入口显示） */
   async function init() {
     try {
       const data = await api(API_ROUTES.registerMode);
       state.regMode = (data && data.mode) || 'off';
     } catch (e) {
       state.regMode = 'off';   // 探测失败按关闭处理（入口隐藏）
+    }
+    try {
+      const data = await api(API_ROUTES.recoverStatus);
+      state.recoverEnabled = !!(data && data.enabled);
+    } catch (e) {
+      state.recoverEnabled = false;
     }
     render();
   }
@@ -60,9 +70,66 @@
             </button>
           </div>
           <div class="auth-footnote">
-            ${regOpen ? '<button class="md-btn text" id="go-register" style="margin:0 auto;">没有账号？注册新账号 →</button>'
-                      : '没有账号？请联系管理员在管理后台创建'}
+            <div style="display:flex;align-items:center;justify-content:center;gap:14px;">
+              ${regOpen ? '<button class="md-btn text" id="go-register" style="margin:0;">没有账号？注册新账号 →</button>' : ''}
+              ${state.recoverEnabled
+                ? '<button class="md-btn text" id="go-recover" style="margin:0;">忘记密码？</button>'
+                : ''}
+            </div>
+            ${!regOpen ? '<div style="margin-top:6px;">没有账号？请联系管理员在管理后台创建</div>' : ''}
           </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ================= 找回密码视图（Beta） ================= */
+
+  function recoverHTML() {
+    return `
+      <div class="auth-wrap">
+        <div class="auth-card">
+          <div class="auth-hero">
+            <div class="hero-icon">${icon('lock', 36)}</div>
+            <div class="auth-title">找回密码</div>
+            <div class="auth-sub">
+              <span class="chip admin" style="background:#fdeceb;color:#b3261e;font-size:11px;">Beta</span>
+              输入用户ID/邮箱后直接设置新密码（简化流程，正式邮箱验证待接入）
+            </div>
+          </div>
+          ${state.recDone ? `
+            <div class="notice" style="background:#e6f4ea;color:#1e7b36;">
+              ${icon('check', 20)}<span>密码已重置，请使用新密码登录</span>
+            </div>
+            <div class="auth-actions">
+              <button class="md-btn filled block" id="rec-back-login">返回登录</button>
+            </div>
+          ` : `
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="rec-login">用户ID或邮箱</label>
+                <input id="rec-login" type="text" autocomplete="off" placeholder="输入你的用户ID或邮箱">
+              </div>
+              <div class="form-field">
+                <label for="rec-pass">新密码</label>
+                <input id="rec-pass" type="password" autocomplete="new-password" placeholder="6-64 位">
+              </div>
+              <div class="form-field">
+                <label for="rec-pass2">确认新密码</label>
+                <input id="rec-pass2" type="password" autocomplete="new-password" placeholder="再次输入新密码">
+              </div>
+            </div>
+            <div class="inline-error" id="rec-error">${esc(state.recError)}</div>
+            <div class="auth-actions">
+              <button class="md-btn filled block" id="rec-btn" ${state.recLoading ? 'disabled' : ''}>
+                ${state.recLoading ? '提交中…' : '重置密码'}
+              </button>
+            </div>
+            <div class="auth-footnote">同一 IP / 账号短时间多次尝试将被限制；重置成功后该账号所有登录将被强制退出</div>
+            <div class="auth-footnote">
+              <button class="md-btn text" id="back-login" style="margin:0 auto;">← 返回登录</button>
+            </div>
+          `}
         </div>
       </div>
     `;
@@ -125,16 +192,60 @@
   }
 
   function render() {
-    app.innerHTML = state.view === 'register' ? registerHTML() : loginHTML();
+    app.innerHTML = state.view === 'register' ? registerHTML()
+      : state.view === 'recover' ? recoverHTML()
+      : loginHTML();
     bindEvents();
   }
 
   function bindEvents() {
     if (state.view === 'register') {
       bindRegister();
+    } else if (state.view === 'recover') {
+      bindRecover();
     } else {
       bindLogin();
     }
+  }
+
+  function bindRecover() {
+    const doRecover = async () => {
+      if (state.recLoading) return;
+      const loginEl = document.getElementById('rec-login');
+      const passEl = document.getElementById('rec-pass');
+      const pass2El = document.getElementById('rec-pass2');
+      const errEl = document.getElementById('rec-error');
+      state.recError = '';
+      const login = loginEl ? loginEl.value.trim() : '';
+      const pass = passEl ? passEl.value : '';
+      const pass2 = pass2El ? pass2El.value : '';
+      if (!login) { state.recError = '请输入用户ID或邮箱'; if (errEl) errEl.textContent = state.recError; return; }
+      if (pass.length < 6) { state.recError = '新密码至少 6 位'; if (errEl) errEl.textContent = state.recError; return; }
+      if (pass !== pass2) { state.recError = '两次输入的新密码不一致'; if (errEl) errEl.textContent = state.recError; return; }
+
+      state.recLoading = true;
+      render();
+      try {
+        await api(API_ROUTES.recoverPassword, { method: 'POST', body: { login, new_password: pass } });
+        state.recLoading = false;
+        state.recDone = true;
+        render();
+      } catch (e) {
+        state.recLoading = false;
+        state.recError = e.message;
+        render();
+      }
+    };
+    const btn = document.getElementById('rec-btn');
+    if (btn) btn.onclick = doRecover;
+    ['rec-login', 'rec-pass', 'rec-pass2'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') doRecover(); });
+    });
+    const back = document.getElementById('back-login');
+    if (back) back.onclick = () => { state.view = 'login'; state.error = ''; render(); };
+    const back2 = document.getElementById('rec-back-login');
+    if (back2) back2.onclick = () => { state.view = 'login'; state.error = ''; state.recDone = false; render(); };
   }
 
   function bindLogin() {
@@ -172,6 +283,14 @@
     if (goReg) goReg.onclick = () => {
       state.view = 'register';
       state.regError = '';
+      render();
+    };
+    // 找回密码入口（recover.enabled 关闭时不渲染该按钮；Beta）
+    const goRec = document.getElementById('go-recover');
+    if (goRec) goRec.onclick = () => {
+      state.view = 'recover';
+      state.recError = '';
+      state.recDone = false;
       render();
     };
   }
