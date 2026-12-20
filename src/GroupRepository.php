@@ -107,21 +107,22 @@ final class GroupRepository
     }
 
     /**
-     * 我的群列表：含最后一条消息、未读数、成员数 + 会话设置（置顶/免打扰，v1.3）。
-     * 拉黑（is_blocked=1，屏蔽该群）的群会话不返回；置顶会话排在最前。
+     * 我的群列表：含最后一条消息、未读数、成员数 + 会话设置（置顶/免打扰/拉黑，v1.3）。
+     * 拉黑（is_blocked=1，屏蔽该群）的群会话仍返回（带标记，前端置底灰显），保证可解除拉黑；
+     * 置顶会话排在最前。
      */
     public static function conversations(int $userId): array
     {
         $stmt = Db::pdo()->prepare(
             'SELECT g.id, g.name, g.avatar, g.owner_id,
-                me.is_pinned, me.is_muted,
+                me.is_pinned, me.is_muted, me.is_blocked,
                 (SELECT gm.content FROM group_messages gm WHERE gm.group_id = g.id AND gm.is_deleted = 0 ORDER BY gm.id DESC LIMIT 1) AS last_content,
                 (SELECT gm.created_at FROM group_messages gm WHERE gm.group_id = g.id AND gm.is_deleted = 0 ORDER BY gm.id DESC LIMIT 1) AS last_time,
                 (SELECT COUNT(*) FROM group_messages gm WHERE gm.group_id = g.id AND gm.id > me.last_read_id AND gm.is_deleted = 0 AND gm.sender_id <> ?) AS unread,
                 (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_id = g.id) AS member_count
              FROM group_members me
              JOIN `groups` g ON g.id = me.group_id
-             WHERE me.user_id = ? AND me.is_blocked = 0
+             WHERE me.user_id = ?
              ORDER BY me.is_pinned DESC, last_time DESC, g.id ASC'
         );
         $stmt->execute([$userId, $userId]);

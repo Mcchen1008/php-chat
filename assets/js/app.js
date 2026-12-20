@@ -334,21 +334,23 @@
   function convBadgeHtml(c) {
     const unread = Number(c.unread) || 0;
     if (unread <= 0) return '';
+    if (Number(c.is_blocked) === 1) return '';   // 已拉黑会话不参与红点（不可接收新消息）
     if (Number(c.is_muted) === 1) return '<span class="badge muted-dot" title="免打扰"></span>';
     return `<span class="badge">${unread}</span>`;
   }
 
   function convItem(c) {
     const active = c.type === state.selectedType && Number(c.id) === state.selectedId;
+    const blocked = Number(c.is_blocked) === 1;
     return `
-      <div class="list-item ${active ? 'active' : ''}" data-chat="${c.id}" data-chat-type="${c.type}">
+      <div class="list-item ${active ? 'active' : ''} ${blocked ? 'blocked' : ''}" data-chat="${c.id}" data-chat-type="${c.type}">
         <div class="avatar-wrap">
           ${convAvatarHtml(c)}
           ${convBadgeHtml(c)}
         </div>
         <div class="info">
           <div class="row">
-            <span class="name" title="${c.type === 'group' ? '群聊' : '@' + esc(c.userid)}">${Number(c.is_pinned) === 1 ? `<span class="pin-flag" title="已置顶">${icon('pin', 13)}</span>` : ''}${esc(c.username)}</span>
+            <span class="name" title="${c.type === 'group' ? '群聊' : '@' + esc(c.userid)}">${Number(c.is_pinned) === 1 ? `<span class="pin-flag" title="已置顶">${icon('pin', 13)}</span>` : ''}${esc(c.username)}${blocked ? '<span class="blocked-flag">已拉黑</span>' : ''}</span>
             <span class="time">${fmtTime(c.last_time)}</span>
           </div>
           <div class="msg">${c.type === 'group'
@@ -639,7 +641,7 @@
           <div class="section-title">会话设置</div>
           ${convSwitchRow('置顶聊天', 'is_pinned', Number(conv.is_pinned) === 1, '该会话固定在消息列表最前')}
           ${convSwitchRow('免打扰', 'is_muted', Number(conv.is_muted) === 1, '不显示未读红点数字，仅灰色圆点提示')}
-          ${convSwitchRow('拉黑', 'is_blocked', false, '拉黑后双方都无法发送新消息，会话从列表隐藏')}
+          ${convSwitchRow('拉黑', 'is_blocked', Number(conv.is_blocked) === 1, '拉黑后双方都无法发送新消息，会话从列表隐藏')}
           <div class="inline-error" id="cps-error"></div>
           <div class="dialog-actions">
             <span class="spacer" style="flex:1;"></span>
@@ -1357,14 +1359,14 @@
           ${state.conversations.length === 0
             ? '<div style="padding:40px 16px;text-align:center;color:var(--md-on-surface-variant);font-size:14px;">还没有会话<br>先去通讯录添加好友吧</div>'
             : state.conversations.map((c) => `
-                <div class="m-chat-item" data-chat="${c.id}" data-chat-type="${c.type}">
+                <div class="m-chat-item ${Number(c.is_blocked) === 1 ? 'blocked' : ''}" data-chat="${c.id}" data-chat-type="${c.type}">
                   <div class="avatar-wrap">
                     ${convAvatarHtml(c)}
                     ${convBadgeHtml(c)}
                   </div>
                   <div class="info">
                     <div class="row">
-                      <span class="name">${Number(c.is_pinned) === 1 ? `<span class="pin-flag" title="已置顶">${icon('pin', 13)}</span>` : ''}${esc(c.username)}</span>
+                      <span class="name">${Number(c.is_pinned) === 1 ? `<span class="pin-flag" title="已置顶">${icon('pin', 13)}</span>` : ''}${esc(c.username)}${Number(c.is_blocked) === 1 ? '<span class="blocked-flag">已拉黑</span>' : ''}</span>
                       <span class="time">${fmtTime(c.last_time)}</span>
                     </div>
                     <div class="msg">${c.type === 'group'

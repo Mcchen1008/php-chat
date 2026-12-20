@@ -97,8 +97,9 @@ final class MessageRepository
     }
 
     /**
-     * 会话列表：好友 + 最后一条消息内容/时间 + 未读数 + 会话设置（置顶/免打扰，v1.3）。
-     * 拉黑（is_blacklisted=1）的好友会话直接不返回；置顶会话排在最前。
+     * 会话列表：好友 + 最后一条消息内容/时间 + 未读数 + 会话设置（置顶/免打扰/拉黑，v1.3）。
+     * 拉黑（is_blacklisted=1）的好友会话仍返回（带 is_blocked 标记，前端置底灰显），
+     * 否则用户将没有任何入口可以解除拉黑；置顶会话排在最前。
      * 关联子查询依赖 idx_msg_pair 索引，第一阶段规模下足够高效。
      * 注意：EMULATE_PREPARES=false 时同一命名占位符不能复用，这里用位置占位符。
      */
@@ -106,7 +107,7 @@ final class MessageRepository
     {
         $stmt = Db::pdo()->prepare(
             'SELECT u.id, u.userid, u.username, u.avatar,
-                f.is_pinned, f.is_muted,
+                f.is_pinned, f.is_muted, f.is_blacklisted,
                 (SELECT m.content FROM messages m
                   WHERE ((m.sender_id = u.id AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = u.id))
                     AND m.is_deleted = 0
@@ -119,7 +120,7 @@ final class MessageRepository
                   WHERE m.sender_id = u.id AND m.receiver_id = ? AND m.is_read = 0 AND m.is_deleted = 0) AS unread
              FROM friendships f
              JOIN users u ON u.id = f.friend_id
-             WHERE f.user_id = ? AND u.is_banned = 0 AND f.is_blacklisted = 0
+             WHERE f.user_id = ? AND u.is_banned = 0
              ORDER BY f.is_pinned DESC, last_time DESC, u.username ASC'
         );
         $stmt->execute([$meId, $meId, $meId, $meId, $meId, $meId]);

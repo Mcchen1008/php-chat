@@ -227,7 +227,8 @@ try {
             $c['type'] = 'friend';
             $c['is_pinned'] = (int)($c['is_pinned'] ?? 0);
             $c['is_muted']  = (int)($c['is_muted'] ?? 0);
-            $c['is_blocked'] = 0;   // 单聊拉黑会话已被过滤，此处仅保持字段一致
+            // v1.3.1：拉黑会话仍返回（is_blacklisted 映射为 is_blocked），前端置底灰显，保证有解除入口
+            $c['is_blocked'] = (int)($c['is_blacklisted'] ?? 0);
         }
         unset($c);
         $groups = GroupRepository::conversations($meId);
@@ -237,15 +238,19 @@ try {
             $g['username'] = $g['name'];         // 前端统一取 username 展示群名
             $g['is_pinned'] = (int)($g['is_pinned'] ?? 0);
             $g['is_muted']  = (int)($g['is_muted'] ?? 0);
-            $g['is_blocked'] = 0;                // 屏蔽的群已被过滤，此处仅保持字段一致
+            $g['is_blocked'] = (int)($g['is_blocked'] ?? 0);
         }
         unset($g);
         $all = array_merge($convs, $groups);
-        // 排序：置顶最前，其余按 last_time 降序（空时间排在末尾；DATETIME 字符串比较安全）
+        // 排序：置顶最前 → 未拉黑按 last_time 降序 → 已拉黑置底（仍按 last_time 降序）
         usort($all, function ($a, $b) {
             $pinned = ((int)($b['is_pinned'] ?? 0)) <=> ((int)($a['is_pinned'] ?? 0));
             if ($pinned !== 0) {
                 return $pinned;
+            }
+            $blocked = ((int)($a['is_blocked'] ?? 0)) <=> ((int)($b['is_blocked'] ?? 0));
+            if ($blocked !== 0) {
+                return $blocked;
             }
             return strcmp((string)($b['last_time'] ?? ''), (string)($a['last_time'] ?? ''));
         });

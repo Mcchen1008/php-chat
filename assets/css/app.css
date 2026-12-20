@@ -204,6 +204,14 @@ body.auth-body #app { height: auto; min-height: 100vh; overflow: visible; }
 .list-item.active .name,
 .list-item.active .time,
 .list-item.active .msg { color: var(--md-on-secondary-container); }
+/* 已拉黑会话：置底灰显，仍可点开并在会话设置中解除拉黑 */
+.list-item.blocked { opacity: .55; }
+.list-item.blocked:hover { opacity: .8; }
+.list-item .blocked-flag {
+  font-size: 11px; line-height: 1; color: var(--md-on-surface-variant);
+  border: 1px solid currentColor; border-radius: 6px;
+  padding: 2px 5px; margin-left: 6px; font-weight: 400; vertical-align: 1px;
+}
 .list-item .avatar { width: 48px; height: 48px; position: relative; flex-shrink: 0; }
 .list-item .avatar img { width: 100%; height: 100%; border-radius: 50%; display: block; }
 .list-item .badge {
@@ -521,6 +529,8 @@ body.auth-body #app { height: auto; min-height: 100vh; overflow: visible; }
   padding: 12px 16px; cursor: pointer; transition: background .15s;
 }
 .m-chat-item:active { background: var(--state-pressed); }
+/* 已拉黑会话：灰显（与 PC 端 .list-item.blocked 一致） */
+.m-chat-item.blocked { opacity: .55; }
 .m-chat-item .avatar { width: 52px; height: 52px; position: relative; flex-shrink: 0; }
 .m-chat-item .avatar img { width: 100%; height: 100%; border-radius: 50%; display: block; }
 .m-chat-item .badge {
